@@ -1,0 +1,53 @@
+
+# ==========================================
+# Terraria-RL-Agent
+# Git Ignore Rules
+# ==========================================
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Python build artifacts
+build/
+dist/
+*.egg-info/
+
+# Training outputs
+models/
+logs/
+training/runs/
+training/checkpoints/
+training/outputs/
+training/tensorboard/
+
+# PyTorch and RL model files
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.tfevents.*
+
+# .NET / C# build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.tmod
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+
+# Operating system files
+.DS_Store
+Thumbs.db
