@@ -51,3 +51,23 @@ obj/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+
+# ==========================================
+# AI Agent temporary files
+# ==========================================
+
+# Dedicated agent scratch directories
+/.ai-scratch/
+/.agent-logs/
+/.agent-tmp/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editor local state
+.vscode/*.log
+.vscode/*.db
+.vscode/*.sqlite
