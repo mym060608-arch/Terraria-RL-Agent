@@ -1,3 +1,4 @@
+using Microsoft.Xna.Framework.Input;
 using Terraria.ModLoader;
 
 namespace TerrariaRLBridge
@@ -10,9 +11,9 @@ namespace TerrariaRLBridge
 
 		public override void Load()
 		{
-			AutoLeft = KeybindLoader.RegisterKeybind(this, "AutoLeft", "F6");
-			AutoRight = KeybindLoader.RegisterKeybind(this, "AutoRight", "F7");
-			StopAutoMove = KeybindLoader.RegisterKeybind(this, "StopAutoMove", "F8");
+			AutoLeft = KeybindLoader.RegisterKeybind(this, "AutoLeft", Keys.NumPad1);
+			AutoRight = KeybindLoader.RegisterKeybind(this, "AutoRight", Keys.NumPad2);
+			StopAutoMove = KeybindLoader.RegisterKeybind(this, "StopAutoMove", Keys.NumPad3);
 		}
 
 		public override void Unload()
