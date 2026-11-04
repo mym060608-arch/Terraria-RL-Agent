@@ -186,4 +186,94 @@ Test("v2 actual projectile diagnostics keep owner type and velocity separate fro
     Main.projectile=Array.Empty<Projectile>(); Main.maxProjectiles=0; system.PostUpdateEverything();
     Check(system.Latest.Value.AimWeapon.Diagnostics.ProjectileSlot==-1);
 });
+Test("non-weapon items with legal negative damage keep diagnostics readable", () => {
+    // 原版火把 ItemID=8 与方块类物品 damage=-1 属合法状态；非支持物品只记录诊断。
+    foreach(var (type,damage) in new[]{(8,-1),(2,-1),(Terraria.ID.ItemID.GrapplingHook,0),(0,0)}) {
+        Setup(); var p=Main.player[0]; var item=p.HeldItem;
+        item.type=type; item.damage=damage; item.knockBack=0; item.shootSpeed=0; item.shoot=0;
+        item.useStyle=1; item.prefix=0; p.controlLeft=true;
+        system.PostUpdateEverything(); var r=system.Latest.Value.AimWeapon;
+        Check(r.Diagnostics.Identity==AimWeaponSource.Identity(type));
+        Check(r.Diagnostics.Template=="unsupported" && r.Diagnostics.RangeStatus=="unsupported_weapon");
+        Check(r.Diagnostics.AmmoStatus=="not_required" && r.Diagnostics.AmmoType==0 && r.Diagnostics.ProjectileSlot==-1);
+        Check(r.Diagnostics.Prefix==0 && r.Diagnostics.Damage==damage && r.Diagnostics.Knockback==0 && r.Diagnostics.ItemShootSpeed==0);
+        Check(r.Weapon.InvalidReason=="unsupported_weapon" && r.Aim.Valid && !r.Envelope.Valid && r.ProfileId=="");
+        Check(item.damage==damage && p.controlLeft && !p.controlRight && p.HeldItem==item);
+    }
+});
+Test("torch detail log reports unsupported weapon without diagnostic failure", () => {
+    Setup(); var item=Main.player[0].HeldItem;
+    item.type=8; item.damage=-1; item.knockBack=0; item.shootSpeed=0; item.shoot=0; item.useStyle=1;
+    var log=system.Mod.Logger.Lines; log.Clear(); system.PostUpdateEverything();
+    var detail=log.Single(x=>x.StartsWith("[P02-T04-DETAIL]"));
+    Check(detail.Contains("identity=unsupported") && detail.Contains("template=unsupported"));
+    Check(detail.Contains("range_status=unsupported_weapon") && detail.Contains("ammo_status=not_required"));
+    Check(detail.Contains("item_damage=-1"));
+    Check(!log.Any(x=>x.Contains("diagnostic_read_failed")));
+});
+Test("supported weapons keep strict attribute validation and real diagnostics", () => {
+    Setup(); Configure(); system.PostUpdateEverything();
+    var normal=system.Latest.Value.AimWeapon.Diagnostics;
+    Check(normal.Identity=="musket" && normal.Template=="gun" && normal.AmmoStatus=="empty");
+    Check(normal.Damage==20 && normal.Knockback==2 && normal.ItemShootSpeed==8);
+    foreach(float bad in new[]{float.NaN,float.PositiveInfinity}) {
+        Main.player[0].HeldItem.shootSpeed=bad; system.PostUpdateEverything();
+        var d=system.Latest.Value.AimWeapon.Diagnostics;
+        Check(d.Identity=="musket" && d.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+        Check(d.Template=="unknown" && d.Damage==0 && d.ItemShootSpeed==0);
+        Check(system.Latest.Value.AimWeapon.Weapon.Valid && system.Latest.Value.AimWeapon.Aim.Valid);
+    }
+    Main.player[0].HeldItem.shootSpeed=8; Main.player[0].HeldItem.knockBack=float.NaN;
+    system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    Main.player[0].HeldItem.knockBack=2; Main.player[0].HeldItem.damage=-1; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    Main.player[0].HeldItem.damage=20; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.Damage==20 && system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="empty");
+    foreach(int type in new[]{Terraria.ID.ItemID.IceBlade,Terraria.ID.ItemID.TheUndertaker}) {
+        Setup(); Main.player[0].HeldItem.type=type; Configure(); Main.player[0].HeldItem.damage=-1;
+        system.PostUpdateEverything(); var d=system.Latest.Value.AimWeapon.Diagnostics;
+        Check(d.Identity==AimWeaponSource.Identity(type) && d.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    }
+});
+Test("diagnostic failure recovers when switching back to a normal weapon", () => {
+    Setup(); Configure(); var p=Main.player[0];
+    p.HeldItem.shootSpeed=float.NaN; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    p.HeldItem.type=8; p.HeldItem.damage=-1; p.HeldItem.knockBack=0; p.HeldItem.shootSpeed=0; p.HeldItem.shoot=0;
+    system.PostUpdateEverything(); var torch=system.Latest.Value.AimWeapon;
+    Check(torch.Diagnostics.AmmoStatus=="not_required" && torch.Diagnostics.Damage==-1);
+    Check(torch.Weapon.InvalidReason=="unsupported_weapon" && torch.Aim.Valid);
+    p.HeldItem=new Item(); system.PostUpdateEverything(); var back=system.Latest.Value.AimWeapon;
+    Check(back.Weapon.Valid && back.Diagnostics.AmmoStatus=="empty");
+    Check(back.Diagnostics.Damage==20 && back.Diagnostics.ItemShootSpeed==8 && back.Diagnostics.Identity=="musket");
+});
+Test("weapon diagnostic failure leaves aim weapon player target and hook groups intact", () => {
+    Setup(); Configure(); var p=Main.player[0]; p.velocity=new(1.5f,-2); p.statLife=73;
+    system.PostUpdateEverything(); var before=system.Latest.Value;
+    Check(before.Player.Valid && before.AimWeapon.Weapon.Valid && before.AimWeapon.Aim.Valid);
+    p.HeldItem.shootSpeed=float.NaN; system.PostUpdateEverything(); var after=system.Latest.Value;
+    Check(after.SampleSequence==before.SampleSequence+1 && after.WorldSessionId==before.WorldSessionId);
+    Check(after.Player==before.Player && after.Target==before.Target && after.Hook==before.Hook);
+    Check(after.AimWeapon.Aim==before.AimWeapon.Aim && after.AimWeapon.Weapon==before.AimWeapon.Weapon);
+    Check(after.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    Check(after.AimWeapon.Diagnostics.Damage==0 && after.Player.InvalidReason=="");
+    p.HeldItem.shootSpeed=8; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.Damage==20 && system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="empty");
+});
+Test("ammo and projectile anomalies stay independent diagnostics", () => {
+    Setup(); Configure(); var p=Main.player[0];
+    p.SelectedAmmo=new Item {type=Terraria.ID.ItemID.MusketBall,stack=12,shoot=14,damage=7,shootSpeed=4};
+    system.PostUpdateEverything(); Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="musket_ball_available");
+    p.SelectedAmmo.damage=-1; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    Check(system.Latest.Value.AimWeapon.Weapon.Valid && system.Latest.Value.AimWeapon.Aim.Valid);
+    p.SelectedAmmo.damage=7;
+    Main.projectile=new[]{new Projectile {active=true,owner=0,type=14,velocity=new(float.NaN,0)}};
+    Main.maxProjectiles=1; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="diagnostic_read_failed:InvalidOperationException");
+    Main.projectile=Array.Empty<Projectile>(); Main.maxProjectiles=0; system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="musket_ball_available");
+    Check(system.Latest.Value.AimWeapon.Diagnostics.ProjectileSlot==-1 && p.SelectedAmmo.stack==12);
+});
 Console.WriteLine($"Passed {passed} groups. Synthetic inputs/stubs, not game acceptance.");

@@ -98,10 +98,13 @@ public sealed class AimWeaponSource
 
 	private static WeaponDiagnostics ReadDiagnostics(Player p, Item item, string identity, bool allowed, AimWeaponResult result)
 	{
-		string template = identity == "ice_blade" ? "swing+ice_projectile:unsupported_adapter" :
-			identity is "musket" or "undertaker" ? "gun" : "unsupported";
-		string range = identity is "empty" or "unsupported" ? "unsupported_weapon" :
-			result.ProfileId == "" ? "unconfigured" : identity == "ice_blade" ? "unsupported_hybrid_adapter" :
+		// 非支持物品（如原版火把 ItemID=8，合法 damage=-1）只做只读诊断记录，
+		// 不套用武器属性严格校验，也不查询弹药或扫描射弹。
+		if (!IsSupportedWeapon(identity))
+			return new(identity, "unsupported", "unsupported_weapon", "not_required", item.prefix, item.damage,
+				item.knockBack, item.shootSpeed, 0, 0, 0, 0, 0, 0, -1, 0, 0);
+		string template = identity == "ice_blade" ? "swing+ice_projectile:unsupported_adapter" : "gun";
+		string range = result.ProfileId == "" ? "unconfigured" : identity == "ice_blade" ? "unsupported_hybrid_adapter" :
 			!result.Weapon.Valid ? "profile_invalid" : "not_applicable_projectile";
 		string ammoStatus = "not_required";
 		Item ammo = null;
@@ -115,6 +118,7 @@ public sealed class AimWeaponSource
 				ammoStatus = ammo == null ? "empty" : ammo.type == ItemID.MusketBall && ammo.stack > 0 ? "musket_ball_available" : "unsupported_ammo";
 			}
 		}
+		// 此处仅剩受支持武器：严格属性校验保持原有强度；弹药属性校验独立保留。
 		if (!float.IsFinite(item.shootSpeed) || !float.IsFinite(item.knockBack) || item.damage < 0 ||
 			ammo != null && (!float.IsFinite(ammo.shootSpeed) || ammo.damage < 0 || ammo.stack <= 0))
 			throw new InvalidOperationException("invalid_item_attributes");
@@ -133,6 +137,8 @@ public sealed class AimWeaponSource
 		return new(identity, template, range, ammoStatus, item.prefix, item.damage, item.knockBack, item.shootSpeed,
 			ammo?.type ?? 0, ammo?.stack ?? 0, ammo?.damage ?? 0, ammo?.shootSpeed ?? 0, projectileType, count, slot, vx, vy);
 	}
+
+	private static bool IsSupportedWeapon(string identity) => identity is "ice_blade" or "musket" or "undertaker";
 
 	private static string EquipmentSignature(Player p, Item item)
 	{
