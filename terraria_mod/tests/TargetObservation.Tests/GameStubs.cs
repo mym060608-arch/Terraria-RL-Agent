@@ -4,7 +4,9 @@ namespace Terraria
     public record struct Vector(float X, float Y);
     public class Player
     {
-        public bool ghost, mouseInterface;
+        public bool ghost, mouseInterface, controlHook;
+        public int grapCount;
+        public int[] grappling = new int[20];
         public int talkNPC = -1, itemAnimation, itemTime, width = 20, height = 42;
         public Item HeldItem = new();
         public Item[] armor = Array.Empty<Item>(), miscEquips = Array.Empty<Item>();
@@ -53,10 +55,12 @@ namespace Terraria
         public static NPC[] npc = Array.Empty<NPC>();
     }
 }
-namespace Terraria { public class Projectile { public bool active; public int owner, type; public Vector velocity; } }
+namespace Terraria { public class Projectile { public bool active; public int owner, type, aiStyle, whoAmI, identity; public float[] ai = new float[3]; public Vector velocity, Center; } }
 namespace Terraria.ID
 {
-    public static class ItemID { public const int IceBlade = 724, Musket = 96, TheUndertaker = 800, MusketBall = 97; }
+    public static class ProjAIStyleID { public const int Hook = 7; }
+    public static class ProjectileID { public const int Hook = 13; }
+    public static class ItemID { public const int GrapplingHook = 84, IceBlade = 724, Musket = 96, TheUndertaker = 800, MusketBall = 97; }
     public static class AmmoID { public const int Bullet = 97; }
     public static class ItemUseStyleID { public const int Shoot = 5; }
 }

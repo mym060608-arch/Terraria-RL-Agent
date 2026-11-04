@@ -11,6 +11,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly PlayerObservationStream stream = new();
 	private readonly TargetObservationCollector targets = new();
 	private readonly AimWeaponSource aimWeapons = new();
+	private readonly HookObservationSource hooks = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
 		!Main.gameMenu && !Main.gamePaused;
@@ -67,10 +68,14 @@ public sealed class PlayerObservationSystem : ModSystem
 
 		var target = targets.Capture(input, stream.WorldSessionId, new NpcObservationSource(NpcIdentities));
 		var aimWeapon = aimWeapons.Capture(out var weaponInput);
-		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon))
+		var hook = hooks.Capture();
+		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook))
 		{
 			var sample = stream.Latest.Value;
 			var fields = result.Fields;
+			var h = hook.Fields;
+			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+				$"[P02-T05] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} hook_valid={hook.Valid} reason={hook.InvalidReason} state={hook.State} hook_equipped={h.Equipped} hook_active={h.Active} hook_attached={h.Attached} hook_anchor_valid={h.AnchorValid} hook_anchor_relative=({h.AnchorRelativeX:R},{h.AnchorRelativeY:R}) source=miscEquips[4] item_type={hook.ItemType} active_count={hook.ActiveCount} attached_count={hook.AttachedCount} representative_identity={hook.RepresentativeIdentity} representative_slot={hook.RepresentativeSlot}"));
 			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
 				$"[P02-T02] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} player_valid={result.Valid} reason={result.InvalidReason} player_velocity=({fields.VelocityX:R},{fields.VelocityY:R}) player_health_ratio={fields.HealthRatio:R} player_dead={fields.Dead} player_facing={fields.Facing} player_gravity_direction={fields.GravityDirection} player_center_world=({result.CenterX:R},{result.CenterY:R}) raw_velocity=({input.VelocityX:R},{input.VelocityY:R}) raw_life={input.Life}/{input.LifeMax} raw_dead={input.Dead} raw_facing={input.Facing} raw_gravity={input.GravityDirection:R}"));
 			var t = target.Fields;
