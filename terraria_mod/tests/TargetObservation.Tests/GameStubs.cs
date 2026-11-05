@@ -20,6 +20,21 @@ namespace Terraria
         public int statLife = 100, statLifeMax2 = 100, direction = 1;
         public float gravDir = 1;
         public Vector Center, velocity;
+        // P02-T06 移动能力所读取的状态；默认值对应“无额外跳跃、无冲刺、无翅膀”。
+        public int dashType, dashDelay, wings, wingsLogic, wingTimeMax, rocketBoots, rocketTime;
+        // 真实 Player 无装备时也有默认资源上限，不能用它推断火箭靴能力。
+        public int rocketTimeMax = 7;
+        public float wingTime;
+        public bool empressBrooch, blockExtraJumps;
+        // P02-T06 v2 运动参数；jumpSpeed/jumpHeight 在真实 Player 中为静态字段。
+        public float maxRunSpeed, accRunSpeed, runAcceleration, jumpSpeedBoost;
+        public bool autoJump, jumpBoost, frogLegJumpBoost, desertBoots, runningOnSand;
+        public static float jumpSpeed;
+        public static int jumpHeight;
+        public Terraria.DataStructures.ExtraJumpState[] extraJumps = new Terraria.DataStructures.ExtraJumpState[10];
+        public Span<Terraria.DataStructures.ExtraJumpState> ExtraJumps => extraJumps;
+        public ref Terraria.DataStructures.ExtraJumpState GetJumpState(Terraria.ModLoader.ExtraJump jump) =>
+            ref extraJumps[jump.Type];
     }
     public class Mount { public bool Active; }
     public class Item
@@ -64,7 +79,24 @@ namespace Terraria.ID
     public static class AmmoID { public const int Bullet = 97; }
     public static class ItemUseStyleID { public const int Shoot = 5; }
 }
-namespace Terraria.DataStructures { public interface IEntitySource { } }
+namespace Terraria.DataStructures
+{
+    public interface IEntitySource { }
+
+    // 仅模拟与 P02-T06 读取相关的公开成员形状；Enabled/Available 为只读语义，修改走 Enable/Start 等方法。
+    public struct ExtraJumpState
+    {
+        private bool enabled, available, active, disabled;
+        public bool Enabled => enabled && !disabled;
+        public bool Available { get => Enabled && available; set => available = value; }
+        public bool Active => Enabled && active;
+        public void Enable() => enabled = true;
+        public void Disable() => disabled = true;
+        public void ResetEnabled() { enabled = false; disabled = false; }
+        public void Start() { available = false; active = true; }
+        public void Stop() => active = false;
+    }
+}
 namespace Terraria.GameInput { public static class PlayerInput { public static bool WritingText; } }
 namespace Terraria.ID { public static class NetmodeID { public const int SinglePlayer = 0; } }
 namespace Terraria.ModLoader
@@ -97,5 +129,20 @@ namespace Terraria.ModLoader
     {
         private static class Holder<T> where T : new() { internal static readonly T Instance = new(); }
         public static T GetInstance<T>() where T : new() => Holder<T>.Instance;
+    }
+    // 与真实 ExtraJump 静态注册项同名，Type 对应 Player.extraJumps 下标。
+    public class ExtraJump
+    {
+        public int Type { get; set; }
+        public static ExtraJump Flipper { get; set; } = new() { Type = 0 };
+        public static ExtraJump BasiliskMount { get; set; } = new() { Type = 1 };
+        public static ExtraJump GoatMount { get; set; } = new() { Type = 2 };
+        public static ExtraJump SantankMount { get; set; } = new() { Type = 3 };
+        public static ExtraJump UnicornMount { get; set; } = new() { Type = 4 };
+        public static ExtraJump SandstormInABottle { get; set; } = new() { Type = 5 };
+        public static ExtraJump BlizzardInABottle { get; set; } = new() { Type = 6 };
+        public static ExtraJump FartInAJar { get; set; } = new() { Type = 7 };
+        public static ExtraJump TsunamiInABottle { get; set; } = new() { Type = 8 };
+        public static ExtraJump CloudInABottle { get; set; } = new() { Type = 9 };
     }
 }

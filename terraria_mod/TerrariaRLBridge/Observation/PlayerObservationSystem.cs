@@ -12,6 +12,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly TargetObservationCollector targets = new();
 	private readonly AimWeaponSource aimWeapons = new();
 	private readonly HookObservationSource hooks = new();
+	private readonly MovementObservationSource movements = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
 		!Main.gameMenu && !Main.gamePaused;
@@ -69,11 +70,15 @@ public sealed class PlayerObservationSystem : ModSystem
 		var target = targets.Capture(input, stream.WorldSessionId, new NpcObservationSource(NpcIdentities));
 		var aimWeapon = aimWeapons.Capture(out var weaponInput);
 		var hook = hooks.Capture();
-		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook))
+		var movement = movements.Capture();
+		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement))
 		{
 			var sample = stream.Latest.Value;
 			var fields = result.Fields;
 			var h = hook.Fields;
+			var m = movement.Fields;
+			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+				$"[P02-T06] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} movement_valid={movement.Valid} reason={movement.InvalidReason} state={movement.State} extra_jump_enabled={m.ExtraJumpEnabled} extra_jump_available={m.ExtraJumpAvailable} dash_enabled={m.DashEnabled} dash_cooldown_ticks={m.DashCooldownTicks} flight_enabled={m.FlightEnabled} flight_remaining_ratio={m.FlightRemainingRatio:R} normal_run_speed_cap={m.NormalRunSpeedCap:R} sprint_speed_cap={m.SprintSpeedCap:R} run_acceleration={m.RunAcceleration:R} jump_launch_speed={m.JumpLaunchSpeed:R} jump_duration_ticks={m.JumpDurationTicks} auto_jump_enabled={m.AutoJumpEnabled} raw_dash_type={movement.DashType} raw_dash_delay={movement.DashDelay} raw_wings_logic={movement.WingsLogic} raw_wing_time={movement.WingTime:R} raw_wing_time_max={movement.WingTimeMax} raw_block_extra_jumps={movement.BlockExtraJumps} raw_desert_boots={movement.DesertBoots} raw_running_on_sand={movement.RunningOnSand} raw_jump_boost={movement.JumpBoost} raw_frog_leg_boost={movement.FrogLegBoost} raw_jump_speed_boost={movement.JumpSpeedBoost:R} enabled_jumps={movement.EnabledJumps} unsupported_sources={movement.UnsupportedSources}"));
 			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
 				$"[P02-T05] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} hook_valid={hook.Valid} reason={hook.InvalidReason} state={hook.State} hook_equipped={h.Equipped} hook_active={h.Active} hook_attached={h.Attached} hook_anchor_valid={h.AnchorValid} hook_anchor_relative=({h.AnchorRelativeX:R},{h.AnchorRelativeY:R}) source=miscEquips[4] item_type={hook.ItemType} active_count={hook.ActiveCount} attached_count={hook.AttachedCount} representative_identity={hook.RepresentativeIdentity} representative_slot={hook.RepresentativeSlot}"));
 			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
