@@ -13,6 +13,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly AimWeaponSource aimWeapons = new();
 	private readonly HookObservationSource hooks = new();
 	private readonly MovementObservationSource movements = new();
+	private readonly TerrainObservationSource terrains = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
 		!Main.gameMenu && !Main.gamePaused;
@@ -71,9 +72,17 @@ public sealed class PlayerObservationSystem : ModSystem
 		var aimWeapon = aimWeapons.Capture(out var weaponInput);
 		var hook = hooks.Capture();
 		var movement = movements.Capture();
-		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement))
+		var terrain = terrains.Capture();
+		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain))
 		{
 			var sample = stream.Latest.Value;
+			var tf = terrain.Fields;
+			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+				$"[P02-T07-TERRAIN] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} terrain_valid={terrain.Valid} invalid_reason={terrain.InvalidReason} center_tile=({terrain.CenterTileX},{terrain.CenterTileY}) center_offset=({tf.terrain_center_offset[0]:R},{tf.terrain_center_offset[1]:R}) {terrain.Summary()} center_support_drop={tf.terrain_support_drop[8]:R} found={tf.terrain_support_found[8]} known={tf.terrain_support_known[8]} {terrain.DescribeCell(6,8)}"));
+			// 中心列窗口下部每次只轮换一格，便于验收且不倾倒整个数组。
+			Mod.Logger.Info($"[P02-T07-TERRAIN-CELL] session={sample.WorldSessionId} seq={sample.SampleSequence} {terrain.DescribeCell(7 + (int)((sample.SampleSequence / 60) % 10), 8)}");
+			foreach (string diagnostic in terrain.DescribeUnknowns(sample.SampleSequence))
+				Mod.Logger.Info($"[P02-T07-TERRAIN-UNKNOWN] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} {diagnostic}");
 			var fields = result.Fields;
 			var h = hook.Fields;
 			var m = movement.Fields;

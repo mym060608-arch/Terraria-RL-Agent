@@ -20,6 +20,7 @@ namespace Terraria
         public int statLife = 100, statLifeMax2 = 100, direction = 1;
         public float gravDir = 1;
         public Vector Center, velocity;
+        public Vector Bottom => new(Center.X, Center.Y + height / 2f);
         // P02-T06 移动能力所读取的状态；默认值对应“无额外跳跃、无冲刺、无翅膀”。
         public int dashType, dashDelay, wings, wingsLogic, wingTimeMax, rocketBoots, rocketTime;
         // 真实 Player 无装备时也有默认资源上限，不能用它推断火箭靴能力。
@@ -57,6 +58,9 @@ namespace Terraria
     }
     public static class Main
     {
+        public static int maxTilesX = 100, maxTilesY = 100;
+        public static Tilemap tile = new();
+        public static bool[] tileSolid = new bool[1000], tileSolidTop = new bool[1000], tileFrameImportant = new bool[1000];
         public static int maxProjectiles;
         public static Projectile[] projectile = Array.Empty<Projectile>();
         public static Vector MouseWorld = new(100, 0);
@@ -144,5 +148,34 @@ namespace Terraria.ModLoader
         public static ExtraJump FartInAJar { get; set; } = new() { Type = 7 };
         public static ExtraJump TsunamiInABottle { get; set; } = new() { Type = 8 };
         public static ExtraJump CloudInABottle { get; set; } = new() { Type = 9 };
+    }
+}
+
+namespace Terraria
+{
+    public struct Tile
+    {
+        public ushort TileType, WallType;
+        public short TileFrameX, TileFrameY;
+        public bool HasTile, IsActuated, IsHalfBlock;
+        public bool HasUnactuatedTile => HasTile && !IsActuated;
+        public int Slope, LiquidType;
+        public byte LiquidAmount;
+    }
+    public class Tilemap
+    {
+        public int Width => Cells.GetLength(0);
+        public int Height => Cells.GetLength(1);
+        public Tile[,] Cells = new Tile[100,100];
+        public (int,int)? ThrowAt;
+        public Tile this[int x,int y] { get { if (ThrowAt == (x,y)) throw new InvalidOperationException(); return Cells[x,y]; } }
+    }
+}
+namespace Terraria.ID
+{
+    public static class TileID
+    {
+        public const ushort Dirt=0, Stone=1, Plants=3, Torches=4, ClosedDoor=10, OpenDoor=11, Platforms=19, Count=693;
+        public static class Sets { public static bool[] Platforms = new bool[1000]; }
     }
 }
