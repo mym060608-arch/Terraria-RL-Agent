@@ -15,6 +15,8 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly MovementObservationSource movements = new();
 	private readonly TerrainObservationSource terrains = new();
 	private readonly EnvironmentObservationSource environments = new();
+	private readonly ProjectileObservationSource projectiles = new();
+	private ProjectileDiagnostics projectileDiagnostics = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
 		!Main.gameMenu && !Main.gamePaused;
@@ -31,6 +33,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private void ClearObservation()
 	{
 		stream.LeaveWorld();
+		projectileDiagnostics = new();
 		targets.Clear();
 		NpcIdentities.Clear();
 	}
@@ -75,7 +78,16 @@ public sealed class PlayerObservationSystem : ModSystem
 		var movement = movements.Capture();
 		var terrain = terrains.Capture();
 		var environment = environments.Capture();
-		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment))
+		var projectile = projectiles.Capture(input);
+		bool logGroups = stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment, projectile);
+		if (stream.Latest is { } published && projectileDiagnostics.ShouldLog(published.SampleSequence, projectile, out var events))
+		{
+			string header = $"[P02-T07-PROJECTILES] session={published.WorldSessionId} seq={published.SampleSequence} tick={published.GameTick}";
+			Mod.Logger.Info($"{header} projectile_valid={projectile.Valid} invalid_reason={projectile.InvalidReason} candidate_count={projectile.CandidateCount} present_count={projectile.PresentCount} overflow={projectile.Fields.hazard_projectile_overflow} IceSpike={projectile.IceCount} SpikedSlimeSpike={projectile.SlimeCount} events_since_log={events}");
+			for (int i = 0; i < projectile.PresentCount; i++)
+				Mod.Logger.Info($"{header} {projectile.DescribeSlot(i)}");
+		}
+		if (logGroups)
 		{
 			var sample = stream.Latest.Value;
 			var tf = terrain.Fields;

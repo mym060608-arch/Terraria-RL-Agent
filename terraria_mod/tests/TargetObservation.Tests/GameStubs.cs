@@ -75,11 +75,29 @@ namespace Terraria
         public static NPC[] npc = Array.Empty<NPC>();
     }
 }
-namespace Terraria { public class Projectile { public bool active; public int owner, type, aiStyle, whoAmI, identity; public float[] ai = new float[3]; public Vector velocity, Center; } }
+namespace Terraria
+{
+    public record struct Box(int X, int Y, int Width, int Height);
+    public class Projectile
+    {
+        public bool active, hostile, friendly;
+        public int owner, type, aiStyle, whoAmI, identity, extraUpdates, width, height;
+        public float[] ai = new float[3];
+        public Vector velocity, Center, position;
+        public object ModProjectile;
+        public ModLoader.GlobalProjectile[] Globals = Array.Empty<ModLoader.GlobalProjectile>();
+        public Action OnReadHitbox;
+        public Box Hitbox { get { OnReadHitbox?.Invoke(); return new((int)position.X, (int)position.Y, width, height); } }
+    }
+}
 namespace Terraria.ID
 {
-    public static class ProjAIStyleID { public const int Hook = 7; }
-    public static class ProjectileID { public const int Hook = 13; }
+    public static class ProjAIStyleID { public const int Arrow = 1, Hook = 7; }
+    public static class ProjectileID
+    {
+        public const int Hook = 13, IceSpike = 174, SpikedSlimeSpike = 605;
+        public static class Sets { public static bool[] IsAWhip = new bool[1024]; }
+    }
     public static class ItemID { public const int GrapplingHook = 84, IceBlade = 724, Musket = 96, TheUndertaker = 800, MusketBall = 97; }
     public static class AmmoID { public const int Bullet = 97; }
     public static class ItemUseStyleID { public const int Shoot = 5; }
@@ -106,6 +124,15 @@ namespace Terraria.GameInput { public static class PlayerInput { public static b
 namespace Terraria.ID { public static class NetmodeID { public const int SinglePlayer = 0; } }
 namespace Terraria.ModLoader
 {
+    public class GlobalProjectile
+    {
+        public virtual bool PreAI(Projectile p) => true;
+        public virtual void AI(Projectile p) { }
+        public virtual void PostAI(Projectile p) { }
+        public virtual bool? Colliding(Projectile p, Box mine, Box target) => null;
+        public virtual void ModifyDamageHitbox(Projectile p, ref Box box) { }
+        public virtual bool ShouldUpdatePosition(Projectile p) => true;
+    }
     public class GlobalNPC
     {
         public virtual bool InstancePerEntity => false;

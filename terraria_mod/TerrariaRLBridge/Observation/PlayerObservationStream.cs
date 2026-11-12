@@ -3,7 +3,8 @@ namespace TerrariaRLBridge.Observation;
 public readonly record struct PlayerObservationSample(
 	ulong WorldSessionId, ulong SampleSequence, uint GameTick, PlayerObservationResult Player,
 	TargetObservationResult Target = default, AimWeaponResult AimWeapon = default, HookObservationResult Hook = default,
-	MovementObservationResult Movement = default, TerrainObservationResult Terrain = null, EnvironmentObservationResult Environment = null);
+	MovementObservationResult Movement = default, TerrainObservationResult Terrain = null, EnvironmentObservationResult Environment = null,
+	ProjectileObservationResult Projectiles = null);
 
 // 复用 T02 快照承载已实现的玩家、目标、瞄准及武器模块；不是完整 V1 聚合器。
 public sealed class PlayerObservationStream
@@ -44,14 +45,15 @@ public sealed class PlayerObservationStream
 
 	public bool Publish(PlayerObservationResult player, uint gameTick, bool samplingAllowed,
 		TargetObservationResult target = default, AimWeaponResult aimWeapon = default, HookObservationResult hook = default,
-		MovementObservationResult movement = default, TerrainObservationResult terrain = null, EnvironmentObservationResult environment = null)
+		MovementObservationResult movement = default, TerrainObservationResult terrain = null, EnvironmentObservationResult environment = null,
+		ProjectileObservationResult projectiles = null)
 	{
 		if (!worldActive || !samplingAllowed)
 		{
 			ClearLatest();
 			return false;
 		}
-		Latest = new(worldSessionId, ++sequence, gameTick, player, target, aimWeapon, hook, movement, terrain, environment);
+		Latest = new(worldSessionId, ++sequence, gameTick, player, target, aimWeapon, hook, movement, terrain, environment, projectiles);
 		// 首样本和诊断变化立即记录，其余每 60 次采样记录；不在每 Tick 格式化日志。
 		bool log = sequence == 1 || sequence % 60 == 0 || player.InvalidReason != lastReason ||
 			target.InvalidReason != lastTargetReason || aimWeapon.Aim.InvalidReason != lastAimReason ||
