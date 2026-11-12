@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../TerrariaRLBridge/Observation/EnvironmentObservation.cs" Link="EnvironmentObservation.cs" />
     <Compile Include="../../TerrariaRLBridge/Observation/TerrainObservation.cs" Link="TerrainObservation.cs" />
     <Compile Include="../../TerrariaRLBridge/Observation/HookObservation.cs" Link="HookObservation.cs" />
 	<Compile Include="../../TerrariaRLBridge/Observation/MovementObservation.cs" Link="MovementObservation.cs" />

@@ -6,6 +6,7 @@ namespace Terraria
     {
         public bool ghost, mouseInterface, controlHook;
         public int grapCount;
+        public int breath = 200, breathMax = 200;
         public int[] grappling = new int[20];
         public int talkNPC = -1, itemAnimation, itemTime, width = 20, height = 42;
         public Item HeldItem = new();

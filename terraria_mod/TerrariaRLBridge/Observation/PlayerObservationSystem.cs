@@ -14,6 +14,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly HookObservationSource hooks = new();
 	private readonly MovementObservationSource movements = new();
 	private readonly TerrainObservationSource terrains = new();
+	private readonly EnvironmentObservationSource environments = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
 		!Main.gameMenu && !Main.gamePaused;
@@ -73,10 +74,16 @@ public sealed class PlayerObservationSystem : ModSystem
 		var hook = hooks.Capture();
 		var movement = movements.Capture();
 		var terrain = terrains.Capture();
-		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain))
+		var environment = environments.Capture();
+		if (stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment))
 		{
 			var sample = stream.Latest.Value;
 			var tf = terrain.Fields;
+			Mod.Logger.Info($"[P02-T07-ENVIRONMENT] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} environment_valid={environment.Valid} invalid_reason={environment.InvalidReason} {environment.Summary()} {environment.DescribeCell(6,8)}");
+			Mod.Logger.Info($"[P02-T07-ENVIRONMENT-CELL] session={sample.WorldSessionId} seq={sample.SampleSequence} {environment.DescribeCell(7 + (int)((sample.SampleSequence / 60) % 10), 8)}");
+			// 每次只轮换一个内部未知格；未知位置变化不额外触发日志。
+			if (environment.UnknownCells.Count > 0)
+				Mod.Logger.Info($"[P02-T07-ENVIRONMENT-UNKNOWN] session={sample.WorldSessionId} seq={sample.SampleSequence} internal_unknown={environment.UnknownCells.Count} {environment.UnknownCells[(int)((sample.SampleSequence / 60) % (ulong)environment.UnknownCells.Count)]}");
 			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
 				$"[P02-T07-TERRAIN] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} terrain_valid={terrain.Valid} invalid_reason={terrain.InvalidReason} center_tile=({terrain.CenterTileX},{terrain.CenterTileY}) center_offset=({tf.terrain_center_offset[0]:R},{tf.terrain_center_offset[1]:R}) {terrain.Summary()} center_support_drop={tf.terrain_support_drop[8]:R} found={tf.terrain_support_found[8]} known={tf.terrain_support_known[8]} {terrain.DescribeCell(6,8)}"));
 			// 中心列窗口下部每次只轮换一格，便于验收且不倾倒整个数组。
