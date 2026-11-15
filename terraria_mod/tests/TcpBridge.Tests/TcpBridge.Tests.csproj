@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../TerrariaRLBridge/Observation/*.cs" Link="Observation/%(Filename)%(Extension)" />
+    <Compile Include="../TargetObservation.Tests/GameStubs.cs" Link="GameStubs.cs" />
+    <Compile Include="../../TerrariaRLBridge/Transport/*.cs" Exclude="../../TerrariaRLBridge/Transport/BridgeSystem.cs" Link="Transport/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

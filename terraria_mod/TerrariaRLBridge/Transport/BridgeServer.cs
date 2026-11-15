@@ -1,0 +1,96 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace TerrariaRLBridge.Transport;
+
+// 单客户端串行请求；所有等待均在后台且有整次请求的截止时间。
+public sealed class BridgeServer : IDisposable
+{
+    private readonly SnapshotMailbox mailbox;
+    private readonly Action<string> log;
+    private readonly TcpListener listener;
+    private readonly CancellationTokenSource stopping = new();
+    private readonly int timeoutMs;
+    private readonly string instanceId = Guid.NewGuid().ToString("N");
+    public Task Completion { get; private set; } = Task.CompletedTask;
+    public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+    public BridgeServer(SnapshotMailbox mailbox, Action<string> log, int port = 7778, int timeoutMs = 5000)
+    {
+        this.mailbox = mailbox; this.log = log; this.timeoutMs = timeoutMs;
+        listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Server.ExclusiveAddressUse = true;
+    }
+    public void Start()
+    {
+        listener.Start(1);
+        log($"[P03-T01] listening 127.0.0.1:{Port}");
+        Completion = Task.Run(RunAsync);
+    }
+    public void Dispose()
+    {
+        stopping.Cancel(); listener.Stop(); mailbox.Publish(null);
+        // 不在游戏线程等待网络任务退出。
+    }
+    private async Task RunAsync()
+    {
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stopping.Token);
+                client.NoDelay = true;
+                log("[P03-T01] connected");
+                try { await ServeAsync(client.GetStream()); }
+                catch (OperationCanceledException) { log("[P03-T01] timeout_or_stop"); }
+                catch (IOException) { log("[P03-T01] peer_disconnected"); }
+                catch (SocketException) { log("[P03-T01] connection_error"); }
+                log("[P03-T01] disconnected");
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException ex) { if (!stopping.IsCancellationRequested) log("[P03-T01] listener_error " + ex.SocketErrorCode); }
+        catch (Exception ex) { log("[P03-T01] server_error " + ex.GetType().Name); }
+        finally { listener.Stop(); log("[P03-T01] stopped"); }
+    }
+    private async Task ServeAsync(NetworkStream stream)
+    {
+        while (!stopping.IsCancellationRequested)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+            deadline.CancelAfter(timeoutMs);
+            uint id = 0;
+            try
+            {
+                byte[] request = await BridgeProtocol.ReadAsync(stream, deadline.Token);
+                id = BinaryPrimitives.ReadUInt32BigEndian(request.AsSpan(2));
+                if (request.Length != 6) throw new ProtocolException("unexpected_payload");
+                byte type = request[1];
+                byte[] response;
+                if (type == BridgeProtocol.Goodbye)
+                    response = BridgeProtocol.Frame(BridgeProtocol.GoodbyeAck, id, Array.Empty<byte>());
+                else if (type == BridgeProtocol.GetObservation)
+                {
+                    var snapshot = mailbox.Read();
+                    response = snapshot == null
+                        ? BridgeProtocol.Frame(BridgeProtocol.NoSnapshot, id, Array.Empty<byte>())
+                        : BridgeProtocol.Frame(BridgeProtocol.Observation, id, BridgeProtocol.EncodeSnapshot(snapshot, instanceId));
+                }
+                else throw new ProtocolException("unsupported_type");
+                await stream.WriteAsync(response, deadline.Token);
+                if (type == BridgeProtocol.Goodbye) return;
+            }
+            catch (ProtocolException ex)
+            {
+                log("[P03-T01] protocol_error " + ex.Message);
+                await stream.WriteAsync(BridgeProtocol.Frame(BridgeProtocol.Error, id, Encoding.UTF8.GetBytes(ex.Message)), deadline.Token);
+                return;
+            }
+        }
+    }
+}
