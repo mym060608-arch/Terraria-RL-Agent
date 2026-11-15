@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Threading;
 using System.Globalization;
 using Terraria;
 using Terraria.ID;
@@ -9,6 +11,9 @@ namespace TerrariaRLBridge.Observation;
 public sealed class PlayerObservationSystem : ModSystem
 {
 	private readonly PlayerObservationStream stream = new();
+	private ObservationV1Snapshot latestV1;
+	private ObservationV1Performance performance;
+	public ObservationV1Snapshot LatestV1 => SamplingAllowed ? Volatile.Read(ref latestV1) : null;
 	private readonly TargetObservationCollector targets = new();
 	private readonly AimWeaponSource aimWeapons = new();
 	private readonly HookObservationSource hooks = new();
@@ -28,10 +33,14 @@ public sealed class PlayerObservationSystem : ModSystem
 	{
 		ClearObservation();
 		stream.EnterWorld();
+		performance = new(stream.WorldSessionId);
 		aimWeapons.Load(Mod);
 	}
 	private void ClearObservation()
 	{
+		if (performance is { Count: > 0 } && !performance.Complete) Mod.Logger.Info(performance.Summary("interrupted_world_unload"));
+		performance = null;
+		Volatile.Write(ref latestV1, null);
 		stream.LeaveWorld();
 		projectileDiagnostics = new();
 		targets.Clear();
@@ -46,9 +55,12 @@ public sealed class PlayerObservationSystem : ModSystem
 		if (!SamplingAllowed)
 		{
 			stream.ClearLatest();
+			Volatile.Write(ref latestV1, null);
 			return;
 		}
 
+		long started = Stopwatch.GetTimestamp();
+		long allocated = GC.GetAllocatedBytesForCurrentThread();
 		PlayerObservationInput input = default;
 		PlayerObservationResult result;
 		try
@@ -79,7 +91,24 @@ public sealed class PlayerObservationSystem : ModSystem
 		var terrain = terrains.Capture();
 		var environment = environments.Capture();
 		var projectile = projectiles.Capture(input);
-		bool logGroups = stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment, projectile);
+		bool logGroups = stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment, projectile,
+			new(weaponInput.Present && !weaponInput.Dead && !weaponInput.Ghost, weaponInput.InputAvailable, true));
+		long captured = Stopwatch.GetTimestamp();
+		Volatile.Write(ref latestV1, null);
+		if (stream.Latest is { } raw)
+		{
+			var model = ObservationV1Assembler.Assemble(raw);
+			Volatile.Write(ref latestV1, model);
+			long assembled = Stopwatch.GetTimestamp();
+			double captureUs = (captured - started) * 1e6 / Stopwatch.Frequency;
+			double assemblyUs = (assembled - captured) * 1e6 / Stopwatch.Frequency;
+			if (performance != null && raw.Context.InputAvailable && performance.Record(model, captureUs, assemblyUs, GC.GetAllocatedBytesForCurrentThread() - allocated))
+				Mod.Logger.Info(performance.Summary(performance.Complete ? "complete" : "progress"));
+			// 固定心跳限制摘要成本，首个真正可用样本立即留证。
+			if (raw.SampleSequence == 1 || raw.SampleSequence % 60 == 0 || performance?.FirstUsableSequence == raw.SampleSequence)
+				Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+					$"[P02-T07-V1] schema_version={model.Metadata.SchemaVersion} session={raw.WorldSessionId} seq={raw.SampleSequence} tick={raw.GameTick} dimension={model.Dimension} validity={model.ValiditySummary} sample_usable={model.Metadata.SampleUsable} profile_matches={model.Metadata.ProfileMatches} active_profile_id={model.Metadata.ActiveProfileId} invalid_groups={model.InvalidGroups} capture_duration_us={captureUs:F3} assembly_duration_us={assemblyUs:F3}"));
+		}
 		if (stream.Latest is { } published && projectileDiagnostics.ShouldLog(published.SampleSequence, projectile, out var events))
 		{
 			string header = $"[P02-T07-PROJECTILES] session={published.WorldSessionId} seq={published.SampleSequence} tick={published.GameTick}";

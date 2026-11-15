@@ -30,7 +30,7 @@
     "equipment_signature": "equipment-v1:26E42BFA2A1CB5C17DF5740C40D313CB2D62104EC770CDA596F44917F9740199"
   },
   "undertaker": {
-    "profile_id": "P02-T04-undertaker-test1-v1",
+    "profile_id": "P02-T04-undertaker-test1-v2",
     "weapon_type": 800,
     "weapon_prefix": 0,
     "attack_mode": "projectile",
@@ -42,6 +42,6 @@
     "range_verified": false,
     "base_use_ticks": 20,
     "base_animation_ticks": 20,
-    "equipment_signature": "equipment-v1:11F234486F04D35702795B6AABCF9232F80DED106495C3E10D0A86056A4CF775"
+    "equipment_signature": "equipment-v1:36394D787D27F423CCFDB7A3CC039E045211A12DF64D7D400E23AFDCA929D9F1"
   }
 }

@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../../TerrariaRLBridge/Observation/weapon-profile.json" Link="weapon-profile.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../TerrariaRLBridge/Observation/*.cs" Link="Observation/%(Filename)%(Extension)" />
     <Compile Include="../TargetObservation.Tests/GameStubs.cs" Link="GameStubs.cs" />
   </ItemGroup>

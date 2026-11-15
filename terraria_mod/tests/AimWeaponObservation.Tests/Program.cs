@@ -59,6 +59,36 @@ Test("configuration parser fails closed for missing malformed unknown and invali
         bool failed=false; try { WeaponProfile.Load(Encoding.UTF8.GetBytes(json)); } catch { failed=true; } Check(failed);
     }
     Invalid(AimWeaponMapper.Map(input,null).Weapon);
+    // 读取实际部署配置，不用测试中的临时签名替代负责人批准的固定配装。
+    using var config = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "weapon-profile.json")));
+    Check(config.RootElement.EnumerateObject().Count() == 3);
+    WeaponProfile Entry(string name) => WeaponProfile.Load(Encoding.UTF8.GetBytes(config.RootElement.GetProperty(name).GetRawText()));
+    const string signature = "equipment-v1:36394D787D27F423CCFDB7A3CC039E045211A12DF64D7D400E23AFDCA929D9F1";
+    var expected = new WeaponProfile { ProfileId="P02-T04-undertaker-test1-v2", WeaponType=800, WeaponPrefix=0,
+        AttackMode="projectile", AimMode="cursor_direction", RangeShape="none", RangeReachPx=0,
+        RangeHalfAngleRad=0, RangeWidthPx=0, RangeVerified=false, BaseUseTicks=20, BaseAnimationTicks=20,
+        EquipmentSignature=signature };
+    var undertaker = Entry("undertaker");
+    Check(undertaker == expected);
+    const string unchangedSignature = "equipment-v1:26E42BFA2A1CB5C17DF5740C40D313CB2D62104EC770CDA596F44917F9740199";
+    Check(Entry("musket") == expected with { ProfileId="P02-T04-musket-test1-v1", WeaponType=96,
+        BaseUseTicks=32, BaseAnimationTicks=32, EquipmentSignature=unchangedSignature });
+    Check(Entry("ice_blade") == expected with { ProfileId="P02-T04-ice-blade-test1-v1", WeaponType=724,
+        AttackMode="hybrid", AimMode="facing", RangeShape="sector", BaseUseTicks=55, BaseAnimationTicks=19,
+        EquipmentSignature=unchangedSignature });
+    // 合成输入仅证明配置匹配规则；不声称从哈希重建了真实配装或 Buff。
+    var matchedInput = input with { Type=800, Prefix=0, UseTime=20, UseAnimation=20,
+        UseStyle=5, Shoot=10, NoMelee=true, EquipmentSignature=signature };
+    var matched = AimWeaponMapper.Map(matchedInput, undertaker);
+    Check(matched.Weapon.Valid && matched.ProfileMatches && matched.ProfileId==expected.ProfileId);
+    foreach (var (changed, reason) in new[] {
+        (matchedInput with { EquipmentSignature="equipment-v1:11F234486F04D35702795B6AABCF9232F80DED106495C3E10D0A86056A4CF775" }, "equipment_signature_mismatch"),
+        (matchedInput with { Prefix=1 }, "weapon_prefix_profile_mismatch"),
+        (matchedInput with { UseTime=21 }, "weapon_base_timing_mismatch"),
+        (matchedInput with { UseAnimation=21 }, "weapon_base_timing_mismatch") }) {
+        var rejected = AimWeaponMapper.Map(changed, undertaker);
+        Check(!rejected.ProfileMatches && rejected.Weapon.InvalidReason==reason); Invalid(rejected.Weapon);
+    }
 });
 Test("uncalibrated range excluded while timers valid; facing mirrored independently of mouse", () => {
     Check(Map().Weapon.Valid && !Map().Envelope.Valid);
