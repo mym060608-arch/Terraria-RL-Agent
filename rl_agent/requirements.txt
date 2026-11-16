@@ -1,0 +1,3 @@
+# P03-T03 tested environment; no PPO/training dependencies yet.
+gymnasium==1.4.0
+numpy==2.5.5
