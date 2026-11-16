@@ -58,7 +58,7 @@ def build_report(config_path: str | Path, *, sample_steps: int = 8) -> dict:
     report = preflight.preflight_synthetic(config, sample_steps=sample_steps, runtime_versions=versions)
     notes = [
         "preflight 使用离线 SyntheticMovementEnv；不代表游戏内行为，真实游戏仍需人工验收。",
-        "未安装 Stable-Baselines3/PyTorch；PPO 训练入口属于未验证的未来路径。",
+        "本命令只检查旧版离线配置；PPO 依赖与训练配置使用 python -m training.preflight 检查。",
         "单游戏实例限制：env.num_envs 固定为 1，不支持并行多环境。",
     ]
     if git.get("dirty"):

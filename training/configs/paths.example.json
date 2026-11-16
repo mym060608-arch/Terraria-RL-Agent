@@ -1,0 +1,6 @@
+{
+  "note": "仅供人工安装/定位参考；训练通过 localhost TCP 通信，不读写游戏目录。复制为 paths.local.json 后填写。",
+  "terraria_directory": "",
+  "tmodloader_directory": "",
+  "mod_source_junction": ""
+}

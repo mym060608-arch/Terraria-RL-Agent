@@ -351,3 +351,57 @@ def preflight_synthetic(config: ExperimentConfig, *, sample_steps: int = 8,
                 pass
     all_checks = checks + report.checks
     return _finalize(all_checks, synthetic=True)
+
+
+def main():
+    """默认纯离线；不通过隐式连接改变真实游戏授权。"""
+    import argparse
+    import json
+    import sys
+    from pathlib import Path
+    from .toolkit_config import load
+    from .session import dependencies, checkpoint_metadata
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="training/configs/ppo-offline.json")
+    parser.add_argument("--checkpoint")
+    parser.add_argument("--probe-game", action="store_true",
+                        help="显式进行一次真实 reset 检查，无动作；关闭连接会撤销该会话授权")
+    args = parser.parse_args()
+    try:
+        config = load(args.config)
+        report = preflight_synthetic(config.validate()).to_dict()
+        if args.checkpoint:
+            checkpoint_metadata(args.checkpoint, config)
+        deps = dependencies()
+        output = Path(config.output_dir)
+        ancestor = output.resolve()
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        import os
+        writable = os.access(ancestor, os.W_OK)
+        result = {"offline": report, "dependencies": deps, "framework_installed": all(deps.values()),
+                  "python": sys.version, "output_parent_writable": writable,
+                  "game_connection": "not_checked", "authorization": "not_checked",
+                  "note": "离线检查不等于真实游戏准备就绪；游戏 reset 才核验当前会话授权"}
+        if args.probe_game:
+            from dataclasses import replace
+            from .session import make_env, await_authorization
+            game_config = replace(config, backend="game")
+            env = make_env(game_config)
+            try:
+                await_authorization(env, game_config)
+                env.reset()
+                result.update(game_connection="verified_at_probe", authorization="valid_at_probe_only")
+            except Exception as exc:
+                result.update(game_connection="probe_failed", authorization="not_verified", game_error=str(exc))
+            finally:
+                env.close()
+            result["note"] = "探测连接已关闭；正式训练的新连接需重新人工授权。"
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] and writable and result["game_connection"] != "probe_failed" else 1
+    except (ValueError, TypeError, RuntimeError, OSError) as exc:
+        parser.exit(2, str(exc) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,36 @@
+# P04-T01 当前入口
+
+## P04-T01-A 独立 CPU 训练环境（2026-11-16 实测）
+
+离线验证通过，人工验收待负责人完成。训练验证使用 `.venv-train`，原 `.venv` 保持原用途；下文 P03 与 P04-T01 初次交付的“未安装”描述为历史记录。精确结果、边界及本地证据见 [交付记录的 P04-T01-A 节](../docs/phase-04-t01-training-toolkit.md#p04-t01-a-独立环境与真实离线验收2026-11-16)。
+
+实测：Python 3.13.17 / PyTorch 2.10.0+cpu / SB3 2.9.2 / Gymnasium 1.4.0 / NumPy 2.5.5 / TensorBoard 2.21.0。以下命令在仓库根目录执行；已有 `.venv-train` 时跳过创建。没有使用 system-site-packages，不需要 CUDA。
+
+```powershell
+# 仅设置当前 PowerShell 进程的临时目录和 CPU 线程数
+New-Item -ItemType Directory -Force .ai-scratch/p04-t01-a/temp | Out-Null
+$env:TEMP = 'D:\Terraria-RL-Agent\.ai-scratch\p04-t01-a\temp'
+$env:TMP = $env:TEMP
+$env:OMP_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+# 仅新环境执行
+.venv\Scripts\python.exe -m venv .venv-train
+# 若创建时 ensurepip 因临时目录失败，在设置 TEMP/TMP 后执行：
+# .venv-train\Scripts\python.exe -m ensurepip --upgrade --default-pip
+.venv-train\Scripts\python.exe -m pip install --dry-run --only-binary=:all: --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0+cpu' 'stable-baselines3==2.9.2' 'tensorboard==2.21.0' -r training/requirements.txt --no-cache-dir
+.venv-train\Scripts\python.exe -m pip install --only-binary=:all: --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0+cpu' 'stable-baselines3==2.9.2' 'tensorboard==2.21.0' -r training/requirements.txt --no-cache-dir
+.venv-train\Scripts\python.exe -m pip check
+.venv-train\Scripts\python.exe -m training.preflight
+.venv-train\Scripts\python.exe -m unittest training.tests.test_toolkit -v
+# 可单独复现真实 smoke：16 步训练 + 16 步恢复 + 1 回合合成评估
+.venv-train\Scripts\python.exe -m unittest training.tests.test_toolkit.ToolkitTests.test_real_sb3_smoke_resume_evaluate -v
+```
+
+本次完整解析与安装清单保存在忽略目录 `.ai-scratch/p04-t01-a/` 的 `dry-run.json`、`install.json`、`resolved-constraints.txt` 和 `freeze.txt`。重现本机全依赖组合可为安装命令增加 `-c .ai-scratch/p04-t01-a/resolved-constraints.txt`；该本地证据不随 Git 分发，上述核心版本命令不是跨机器完整锁文件。依赖约束未修改。虚拟环境、模型、日志均不入 Git。
+
+训练配置与命令、依赖、恢复和验收状态见 [工具包交付说明](../docs/phase-04-t01-training-toolkit.md)。`python -m training.preflight` 默认检查新 PPO 配置；`training.readiness` 继续支持旧 `experiment-config-1`。下文为 P03 训练准备阶段的历史说明。
+
 # training/ — P03-T04 批次 E 训练接入准备
 
 本目录只做**训练前准备与离线验证**：实验配置、预检查、离线合成环境、片段化 rollout 工具

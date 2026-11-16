@@ -6,6 +6,7 @@
 
 # Python virtual environments
 .venv/
+.venv-train/
 venv/
 
 # Python caches
@@ -27,6 +28,14 @@ training/runs/
 training/checkpoints/
 training/outputs/
 training/tensorboard/
+runs/
+checkpoints/
+best_model/
+*.wld
+*.plr
+*.twld
+*.tplr
+training/configs/*.local.json
 
 # PyTorch and RL model files
 *.pt

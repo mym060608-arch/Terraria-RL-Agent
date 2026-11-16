@@ -1,0 +1,4 @@
+# Optional training stack. Install a suitable torch build first; see toolkit docs.
+-r ../rl_agent/requirements.txt
+stable-baselines3>=2.7,<3
+tensorboard>=2.20,<3
