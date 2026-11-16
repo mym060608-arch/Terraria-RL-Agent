@@ -26,14 +26,14 @@ class BridgeTimeout(ConnectionError):
     pass
 
 
-def frame(kind: int, request_id: int, payload: bytes = b"") -> bytes:
-    body = struct.pack("!BBI", 1, kind, request_id) + payload
+def frame(kind: int, request_id: int, payload: bytes = b"", version: int = 1) -> bytes:
+    body = struct.pack("!BBI", version, kind, request_id) + payload
     if len(body) > MAX_BODY:
         raise ProtocolError("invalid_length")
     return struct.pack("!I", len(body)) + body
 
 
-def receive(sock: socket.socket, deadline: float) -> tuple[int, int, bytes]:
+def receive(sock: socket.socket, deadline: float, expected_version: int = 1) -> tuple[int, int, bytes]:
     def exact(size: int) -> bytes:
         data = bytearray()
         while len(data) < size:
@@ -52,7 +52,7 @@ def receive(sock: socket.socket, deadline: float) -> tuple[int, int, bytes]:
         raise ProtocolError("invalid_length")
     body = exact(length)
     version, kind, request_id = struct.unpack("!BBI", body[:6])
-    if version != 1:
+    if version != expected_version:
         raise ProtocolError("unsupported_version")
     return kind, request_id, body[6:]
 
@@ -142,15 +142,15 @@ class BridgeClient:
             self.sock.close()
             self.sock = None
 
-    def _request(self, kind: int) -> tuple[int, bytes]:
+    def _request(self, kind: int, data: bytes = b"", version: int = 1) -> tuple[int, bytes]:
         if self.sock is None:
             raise ConnectionError("not_connected")
         self.request_id = self.request_id % (2**32-1) + 1
         try:
             deadline = time.monotonic() + self.timeout
             self.sock.settimeout(self.timeout)
-            self.sock.sendall(frame(kind, self.request_id))
-            response, request_id, payload = receive(self.sock, deadline)
+            self.sock.sendall(frame(kind, self.request_id, data, version))
+            response, request_id, payload = receive(self.sock, deadline, version)
             if response == 255:
                 raise ProtocolError("server: " + payload.decode("utf-8", errors="replace"))
             if request_id != self.request_id:
@@ -165,6 +165,32 @@ class BridgeClient:
         except (ProtocolError, ConnectionError):
             self.close()
             raise
+
+    def action_status(self) -> dict:
+        return self._action_request(10)
+
+    def _action_request(self, kind: int, data: dict | None = None) -> dict:
+        response, payload = self._request(kind, b"" if data is None else json.dumps(data).encode(), 2)
+        try:
+            result = json.loads(payload)
+            if response != 140 or not isinstance(result, dict) or result.get("state") not in {"idle", "received", "applied", "completed", "cancelled", "rejected"}:
+                raise ValueError("invalid_action_response")
+            return result
+        except (ValueError, UnicodeError) as exc:
+            self.close()
+            raise ProtocolError("invalid_action_response") from exc
+
+    def action(self, identity: dict, move_x: int = 0, jump: bool = False, ticks: int = 1) -> dict:
+        if type(move_x) is not int or move_x not in (-1, 0, 1) or type(jump) is not bool or type(ticks) is not int or not 1 <= ticks <= 30:
+            raise ValueError("invalid_action_parameters")
+        return self._action_request(11, {**self._identity(identity), "move_x": move_x, "jump": jump, "ticks": ticks})
+
+    @staticmethod
+    def _identity(identity: dict) -> dict:
+        return {key: identity[key] for key in ("transport_instance_id", "action_world_id")}
+
+    def stop_action(self, identity: dict) -> dict:
+        return self._action_request(12, self._identity(identity))
 
     def observation(self) -> Observation | None:
         kind, payload = self._request(1)

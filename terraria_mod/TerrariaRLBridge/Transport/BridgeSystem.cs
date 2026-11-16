@@ -3,11 +3,13 @@ using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 using TerrariaRLBridge.Observation;
+using TerrariaRLBridge.Players;
 
 namespace TerrariaRLBridge.Transport;
 
 public sealed class BridgeSystem : ModSystem
 {
+    public RemoteActions Actions { get; } = new();
     private readonly SnapshotMailbox mailbox = new();
     private BridgeServer server;
     public bool Running => server != null && !server.Completion.IsCompleted;
@@ -15,19 +17,29 @@ public sealed class BridgeSystem : ModSystem
     {
         if (Running) return;
         StopServer();
-        var candidate = new BridgeServer(mailbox, message => Mod.Logger.Info(message));
+        var candidate = new BridgeServer(mailbox, message => Mod.Logger.Info(message), actions: Actions);
         try { candidate.Start(); server = candidate; }
         catch { candidate.Dispose(); throw; }
     }
-    public void StopServer() { server?.Dispose(); server = null; mailbox.Publish(null); }
+    public void StopServer() { Actions.Disable("service_stopped"); Release(); server?.Dispose(); server = null; mailbox.Publish(null); }
     // 此钩子在主线程执行，包括暂停时的输入更新；不触发重新采集。
     public override void PostUpdateInput()
     {
+        if (!Main.gameMenu && Main.LocalPlayer != null)
+        {
+            var control = Main.LocalPlayer.GetModPlayer<RLControlPlayer>();
+            Actions.Safety(control.CanRemoteControl());
+            if (TerrariaRLBridge.StopAutoMove?.JustPressed == true) Actions.Disable("emergency_stop");
+            if (!Actions.Enabled || !control.CanRemoteControl()) control.ReleaseRemote();
+        }
+        else Actions.Disable("no_player");
         if (Running) mailbox.Publish(ModContent.GetInstance<PlayerObservationSystem>().LatestV1);
     }
-    public override void OnWorldLoad() => mailbox.Publish(null);
-    public override void OnWorldUnload() => mailbox.Publish(null);
-    public override void ClearWorld() => mailbox.Publish(null);
+    private void Release() { if (!Main.gameMenu && Main.LocalPlayer != null) Main.LocalPlayer.GetModPlayer<RLControlPlayer>().ReleaseRemote(); }
+    private void ResetWorld() { Actions.NewWorld(); Release(); mailbox.Publish(null); }
+    public override void OnWorldLoad() => ResetWorld();
+    public override void OnWorldUnload() => ResetWorld();
+    public override void ClearWorld() => ResetWorld();
     public override void Unload() => StopServer();
 }
 
@@ -35,8 +47,8 @@ public sealed class BridgeCommand : ModCommand
 {
     public override string Command => "rlbridge";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/rlbridge start|stop|status";
-    public override string Description => "本机只读 Observation TCP 服务（默认关闭）";
+    public override string Usage => "/rlbridge start|stop|status|enable|disable";
+    public override string Description => "本机 TCP 服务与本地远程动作授权（默认关闭）";
     public override void Action(CommandCaller caller, string input, string[] args)
     {
         if (Main.netMode != NetmodeID.SinglePlayer) { caller.Reply("[P03-T01] single_player_only"); return; }
@@ -48,9 +60,15 @@ public sealed class BridgeCommand : ModCommand
             {
                 case "start": system.StartServer(); break;
                 case "stop": system.StopServer(); break;
+                case "enable":
+                    if (!system.Running || Main.LocalPlayer.dead || Main.LocalPlayer.GetModPlayer<RLControlPlayer>().AutoActive)
+                    { caller.Reply("[P03-T02] enable_rejected: service/death/control_conflict"); return; }
+                    system.Actions.Enable(); break;
+                case "disable": system.Actions.Disable("local_disable"); Main.LocalPlayer.GetModPlayer<RLControlPlayer>().ReleaseRemote(); break;
                 case "status": break;
                 default: caller.Reply(Usage); return;
             }
+            caller.Reply("[P03-T02] remote_enabled=" + system.Actions.Enabled);
             caller.Reply("[P03-T01] " + (system.Running ? "listening 127.0.0.1:7778" : "stopped"));
         }
         catch (Exception ex) { Mod.Logger.Warn("[P03-T01] start_failed", ex); caller.Reply("[P03-T01] start_failed " + ex.GetType().Name); }

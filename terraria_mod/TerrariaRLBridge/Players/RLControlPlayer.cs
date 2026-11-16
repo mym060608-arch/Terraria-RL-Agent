@@ -1,4 +1,5 @@
 using Terraria;
+using TerrariaRLBridge.Transport;
 using Terraria.GameInput;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -11,6 +12,16 @@ namespace TerrariaRLBridge.Players
 
 		private MoveMode mode;
 		private bool receivedGameplayInput;
+        private bool remoteWritten;
+        private RemoteActions Remote => ModContent.GetInstance<BridgeSystem>().Actions;
+        public bool AutoActive => mode != MoveMode.None;
+        public bool CanRemoteControl() => CanControl() && !AutoActive;
+        public void ReleaseRemote()
+        {
+            if (!remoteWritten) return;
+            Player.controlLeft = Player.controlRight = Player.controlJump = false;
+            remoteWritten = false;
+        }
 
 		private bool CanControl() =>
 			Main.netMode == NetmodeID.SinglePlayer && Player.whoAmI == Main.myPlayer &&
@@ -24,6 +35,7 @@ namespace TerrariaRLBridge.Players
 		private void CancelControl()
 		{
 			mode = MoveMode.None;
+            ReleaseRemote();
 			receivedGameplayInput = false;
 		}
 
@@ -43,10 +55,10 @@ namespace TerrariaRLBridge.Players
 			// 同时按键时优先停止，重复选择当前方向不刷屏。
 			MoveMode next = mode;
 			if (TerrariaRLBridge.StopAutoMove.JustPressed)
-				next = MoveMode.None;
-			else if (TerrariaRLBridge.AutoLeft.JustPressed)
+            { Remote.Disable("emergency_stop"); ReleaseRemote(); next = MoveMode.None; }
+			else if (!Remote.Enabled && TerrariaRLBridge.AutoLeft.JustPressed)
 				next = MoveMode.Left;
-			else if (TerrariaRLBridge.AutoRight.JustPressed)
+			else if (!Remote.Enabled && TerrariaRLBridge.AutoRight.JustPressed)
 				next = MoveMode.Right;
 
 			if (mode == next)
@@ -63,7 +75,17 @@ namespace TerrariaRLBridge.Players
 
 		public override void SetControls()
 		{
-			// 文本输入可跳过 ProcessTriggers 直接进入此处，每次只使用一次正常输入信号。
+			if (Player.whoAmI != Main.myPlayer) return;
+            Remote.Safety(CanRemoteControl());
+            if (Remote.Tick(out _, out _, (x, jump) =>
+            {
+                Player.controlLeft = x < 0; Player.controlRight = x > 0; Player.controlJump = jump;
+            }))
+            {
+                remoteWritten = true; receivedGameplayInput = false; return;
+            }
+            ReleaseRemote();
+            // 文本输入可跳过 ProcessTriggers 直接进入此处，每次只使用一次正常输入信号。
 			if (!receivedGameplayInput || !CanControl())
 			{
 				CancelControl();

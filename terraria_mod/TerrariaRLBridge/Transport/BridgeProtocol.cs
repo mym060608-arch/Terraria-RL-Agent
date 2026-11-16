@@ -28,17 +28,17 @@ public static class BridgeProtocol
         if (length < 6 || length > MaxBody) throw new ProtocolException("invalid_length");
         byte[] body = new byte[(int)length];
         await stream.ReadExactlyAsync(body, token);
-        if (body[0] != Version) throw new ProtocolException("unsupported_version");
+        if (body[0] != Version && body[0] != 2) throw new ProtocolException("unsupported_version");
         return body;
     }
 
-    public static byte[] Frame(byte type, uint id, byte[] payload)
+    public static byte[] Frame(byte type, uint id, byte[] payload, byte version = Version)
     {
         int length = checked(6 + payload.Length);
         if (length > MaxBody) throw new ProtocolException("invalid_length");
         byte[] result = new byte[4 + length];
         BinaryPrimitives.WriteUInt32BigEndian(result, (uint)length);
-        result[4] = Version; result[5] = type;
+        result[4] = version; result[5] = type;
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(6), id);
         payload.CopyTo(result, 10);
         return result;

@@ -32,7 +32,8 @@ if (args.Contains("--self-test"))
     Console.WriteLine("PASS mailbox concurrent publication, copy isolation, expiry, clear (4 checks)");
     return;
 }
-using var server = new BridgeServer(mailbox, _ => { }, 0, 350);
+var actions = new RemoteActions();
+using var server = new BridgeServer(mailbox, _ => { }, 0, 350, actions);
 server.Start();
 Console.WriteLine(server.Port);
 using var cancellation = new CancellationTokenSource();
@@ -47,6 +48,19 @@ var publisher = Task.Run(async () =>
 string line;
 while ((line = Console.ReadLine()) != null && line != "stop")
 {
+    if (line.StartsWith("action:"))
+    {
+        switch (line)
+        {
+            case "action:enable": actions.Enable(); actions.Safety(true); break;
+            case "action:tick": actions.Safety(true); actions.Tick(out _, out _); break;
+            case "action:unsafe": actions.Safety(false); break;
+            case "action:emergency": actions.Disable("emergency_stop"); break;
+            case "action:world": actions.NewWorld(); break;
+            case "action:safe": actions.Safety(true); break;
+        }
+        Console.WriteLine("ready"); continue;
+    }
     var parts = line.Split(' ');
     Volatile.Write(ref current, parts[0] == "none" ? null : Make(ulong.Parse(parts[0]), ulong.Parse(parts[1]), parts[2] == "true"));
     await Task.Delay(30);

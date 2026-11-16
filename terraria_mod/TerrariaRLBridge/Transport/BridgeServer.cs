@@ -13,6 +13,7 @@ namespace TerrariaRLBridge.Transport;
 public sealed class BridgeServer : IDisposable
 {
     private readonly SnapshotMailbox mailbox;
+    private readonly RemoteActions actions;
     private readonly Action<string> log;
     private readonly TcpListener listener;
     private readonly CancellationTokenSource stopping = new();
@@ -20,8 +21,9 @@ public sealed class BridgeServer : IDisposable
     private readonly string instanceId = Guid.NewGuid().ToString("N");
     public Task Completion { get; private set; } = Task.CompletedTask;
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
-    public BridgeServer(SnapshotMailbox mailbox, Action<string> log, int port = 7778, int timeoutMs = 5000)
+    public BridgeServer(SnapshotMailbox mailbox, Action<string> log, int port = 7778, int timeoutMs = 5000, RemoteActions actions = null)
     {
+        this.actions = actions ?? new RemoteActions();
         this.mailbox = mailbox; this.log = log; this.timeoutMs = timeoutMs;
         listener = new TcpListener(IPAddress.Loopback, port);
         listener.Server.ExclusiveAddressUse = true;
@@ -34,7 +36,7 @@ public sealed class BridgeServer : IDisposable
     }
     public void Dispose()
     {
-        stopping.Cancel(); listener.Stop(); mailbox.Publish(null);
+        actions.Disable("service_stopped"); stopping.Cancel(); listener.Stop(); mailbox.Publish(null);
         // 不在游戏线程等待网络任务退出。
     }
     private async Task RunAsync()
@@ -50,13 +52,14 @@ public sealed class BridgeServer : IDisposable
                 catch (OperationCanceledException) { log("[P03-T01] timeout_or_stop"); }
                 catch (IOException) { log("[P03-T01] peer_disconnected"); }
                 catch (SocketException) { log("[P03-T01] connection_error"); }
+                actions.Disable("disconnected");
                 log("[P03-T01] disconnected");
             }
         }
         catch (OperationCanceledException) { }
         catch (SocketException ex) { if (!stopping.IsCancellationRequested) log("[P03-T01] listener_error " + ex.SocketErrorCode); }
         catch (Exception ex) { log("[P03-T01] server_error " + ex.GetType().Name); }
-        finally { listener.Stop(); log("[P03-T01] stopped"); }
+        finally { actions.Disable("service_stopped"); listener.Stop(); log("[P03-T01] stopped"); }
     }
     private async Task ServeAsync(NetworkStream stream)
     {
@@ -69,6 +72,13 @@ public sealed class BridgeServer : IDisposable
             {
                 byte[] request = await BridgeProtocol.ReadAsync(stream, deadline.Token);
                 id = BinaryPrimitives.ReadUInt32BigEndian(request.AsSpan(2));
+                if (request[0] == 2 && request[1] >= 10)
+                {
+                    byte[] payload = ActionProtocol.Handle(request[1], request.AsMemory(6), actions, instanceId);
+                    await stream.WriteAsync(BridgeProtocol.Frame(140, id, payload, 2), deadline.Token);
+                    continue;
+                }
+                if (request[0] != 1) throw new ProtocolException("unsupported_version");
                 if (request.Length != 6) throw new ProtocolException("unexpected_payload");
                 byte type = request[1];
                 byte[] response;
