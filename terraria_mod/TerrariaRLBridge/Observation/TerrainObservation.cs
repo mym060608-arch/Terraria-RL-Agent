@@ -5,6 +5,10 @@ using System.Linq;
 
 namespace TerrariaRLBridge.Observation;
 
+// P03-T04：逐格读取状态。Known 表示几何与液体字段均可信；Unknown 表示越界/几何未核验；
+// Error 表示读取异常，或几何可信但液体字段非法。V1 的 Valid/字段数组/未知列表语义保持不变。
+public enum TerrainCellStatus : byte { Known = 0, Unknown = 1, Error = 2 }
+
 // 数组仅属本次采样，绝不持有 Tile 或回写世界；未作模型拼接/归一化。
 public sealed class TerrainObservationFields
 {
@@ -35,6 +39,14 @@ public sealed record TerrainObservationResult(TerrainObservationFields Fields, b
 	string InvalidReason, int CenterTileX, int CenterTileY)
 {
 	public IReadOnlyList<TerrainUnknownCell> UnknownCells { get; init; } = Array.Empty<TerrainUnknownCell>();
+	// 17x17 恒非 null；整组无效（未读取世界）时全部为 Unknown，绝不冒充已知空气。
+	public TerrainCellStatus[,] CellStatus { get; init; } = UnknownCellStatus();
+	internal static TerrainCellStatus[,] UnknownCellStatus()
+	{
+		var grid = new TerrainCellStatus[17, 17];
+		for (int r = 0; r < 17; r++) for (int c = 0; c < 17; c++) grid[r, c] = TerrainCellStatus.Unknown;
+		return grid;
+	}
 	// 仅在现有节流入口格式化。最多一条汇总和四条代表格，分页轮换类型与格子。
 	public IEnumerable<string> DescribeUnknowns(ulong sequence)
 	{
@@ -102,6 +114,8 @@ public static class TerrainObservationMapper
 			f.terrain_center_offset[1] = centerY - (ty * 16f + 8);
 			string reason = "";
 			var unknown = new List<TerrainUnknownCell>();
+			// V2 逐格状态与 V1 字段同一次读取产出；越界格保持 Unknown。
+			var cellStatus = TerrainObservationResult.UnknownCellStatus();
 			for (int r = 0; r < 17; r++) for (int c = 0; c < 17; c++)
 			{
 				int x = tx + c - 8, y = ty + r - 6;
@@ -116,6 +130,8 @@ public static class TerrainObservationMapper
 					if (!cell.GeometryKnown || cell.LiquidAmount < 0 || cell.LiquidAmount > 255 ||
 						(cell.LiquidAmount > 0 && (cell.LiquidType < 0 || cell.LiquidType > 3)))
 					{
+						// 几何未核验 -> Unknown；几何可信但液体字段非法 -> Error（§4.5）。
+						cellStatus[r, c] = cell.GeometryKnown ? TerrainCellStatus.Error : TerrainCellStatus.Unknown;
 						if (reason == "") reason = "terrain_cell_unknown";
 						string failure = cell.GeometryKnown ? "" :
 							(string.IsNullOrEmpty(cell.GeometryFailure) ? "unsupported_geometry" : cell.GeometryFailure);
@@ -125,6 +141,7 @@ public static class TerrainObservationMapper
 						unknown.Add(new(r, c, x, y, failure, cell.Raw));
 						continue;
 					}
+					cellStatus[r, c] = TerrainCellStatus.Known;
 					f.terrain_known[r,c] = true;
 					f.terrain_platform[r,c] = cell.Platform;
 					f.terrain_solid[r,c] = cell.Solid && !cell.Platform;
@@ -132,6 +149,7 @@ public static class TerrainObservationMapper
 				}
 				catch (Exception ex)
 				{
+					cellStatus[r, c] = TerrainCellStatus.Error;
 					if (reason == "") reason = "terrain_cell_read_failed:" + ex.GetType().Name;
 					unknown.Add(new(r, c, x, y, "read_exception:" + ex.GetType().Name, null));
 				}
@@ -150,7 +168,7 @@ public static class TerrainObservationMapper
 					if (r == 16) { f.terrain_support_known[c] = true; f.terrain_support_drop[c] = 272; }
 				}
 			}
-			return new(f, reason == "", reason, tx, ty) { UnknownCells = unknown.AsReadOnly() };
+			return new(f, reason == "", reason, tx, ty) { UnknownCells = unknown.AsReadOnly(), CellStatus = cellStatus };
 		}
 		catch (Exception ex) { return TerrainObservationResult.Invalid("terrain_read_failed:" + ex.GetType().Name); }
 	}

@@ -249,6 +249,79 @@ Test("oscillating projectiles coalesced with overflow edges and periodic heartbe
     }
     Check(logs <= 12);
 });
+Test("v2 facts empty result and fixed shapes", () =>
+{
+    var p = Read(); var v = p.V2;
+    Check(v != null && v.ReadOk && v.CoverageComplete && !v.HazardUnknown && !v.Overflow);
+    Check(v.UnsupportedCount == 0 && v.KnownHazardCount == 0 && v.ReasonCodes.Length == 0);
+    Check(v.Hazard.GetLength(0) == 8 && v.Hazard.GetLength(1) == 6 && v.Present.Length == 8);
+    Check(v.Present.All(x => !x) && v.Hazard.Cast<float>().All(x => x == 0));
+});
+Test("v2 keeps known slots while v1 reports first unsupported type", () =>
+{
+    var spike = Spike(0);
+    spike.position = new(115.75f, 196.9f);
+    spike.width = 5;
+    spike.height = 9;
+    Set(spike, Spike(1, 3000, 9999));
+    var p = Read(); var v = p.V2;
+    Check(!p.Valid && p.InvalidReason.StartsWith("unsupported_damage_shape"));
+    Empty(p);
+    Check(v.ReadOk && !v.CoverageComplete && v.HazardUnknown && v.UnsupportedCount == 1);
+    Check(v.KnownHazardCount == 1 && v.Present[0] && !v.Present[1]);
+    Check(v.Hazard.Cast<float>().Take(6).SequenceEqual(new[] { 17.5f, 0.5f, -6, 8, 2.5f, 4.5f }));
+    Check(v.ReasonCodes.SequenceEqual(new[] { "unsupported_hazard_types", "hazard_coverage_incomplete" }));
+});
+Test("v2 keeps known slots when unsupported entity precedes them", () =>
+{
+    Set(Spike(0, 3000, 9999), Spike(1, 100));
+    var p = Read(); var v = p.V2;
+    Check(!p.Valid && p.InvalidReason.StartsWith("unsupported_damage_shape"));
+    Check(v.KnownHazardCount == 1 && v.Present[0] && v.UnsupportedCount == 1 && v.Hazard[0, 0] == 3f);
+});
+Test("v2 incomplete coverage for extra updates custom hooks and far shapes", () =>
+{
+    var extra = Spike(0, 5000); extra.extraUpdates = 1; Set(extra);
+    var e = Read();
+    Check(!e.Valid && e.InvalidReason.StartsWith("unsupported_velocity_unit"));
+    Check(e.V2.UnsupportedCount == 1 && !e.V2.CoverageComplete && e.V2.ReasonCodes.Contains("unsupported_hazard_types"));
+    var custom = Spike(0, 5000); custom.Globals = new GlobalProjectile[] { new CustomMotion() }; Set(custom);
+    var g = Read();
+    Check(!g.Valid && g.V2.UnsupportedCount == 1 && !g.V2.CoverageComplete);
+    Set(Spike(0, 100), Spike(1, 5000, 9999));
+    var f = Read();
+    Check(!f.Valid && f.V2.UnsupportedCount == 1 && f.V2.KnownHazardCount == 1);
+});
+Test("v2 overflow kept with eight known slots", () =>
+{
+    Set(Enumerable.Range(0, 9).Select(i => Spike(i)).ToArray());
+    var p = Read(); var v = p.V2;
+    Check(p.Valid && p.Fields.hazard_projectile_overflow);
+    Check(v.Overflow && v.CoverageComplete && !v.HazardUnknown && v.KnownHazardCount == 8);
+    Check(v.Present.Count(x => x) == 8 && v.ReasonCodes.SequenceEqual(new[] { "projectile_overflow" }));
+});
+Test("v2 hazard matrix mirrors v1 supported slots", () =>
+{
+    Set(Spike(0, 100), Spike(1, 130, ProjectileID.SpikedSlimeSpike), Spike(2, 300));
+    var p = Read(); var v = p.V2;
+    Check(p.Valid && v.ReadOk && v.CoverageComplete && v.KnownHazardCount == 3);
+    for (int i = 0; i < 3; i++)
+    {
+        Check(v.Present[i]);
+        for (int k = 0; k < 6; k++) Check(v.Hazard[i, k] == p.Fields.hazard_projectiles[i, k]);
+    }
+});
+Test("v2 read failure and player failure stay unreadable", () =>
+{
+    var p = Spike(1); Set(Spike(0), p);
+    p.OnReadHitbox = () => throw new InvalidOperationException();
+    var r = Read();
+    Check(!r.Valid && r.InvalidReason.StartsWith("projectile_read_failed"));
+    Check(!r.V2.ReadOk && !r.V2.CoverageComplete && r.V2.HazardUnknown);
+    Check(r.V2.ReasonCodes.Contains("projectile_read_failed"));
+    var missing = source.Capture(default);
+    Check(!missing.Valid && !missing.V2.ReadOk && missing.V2.KnownHazardCount == 0 && missing.V2.HazardUnknown);
+});
 Console.WriteLine($"{passed}/{passed} projectile test groups passed (synthetic only).");
 
 sealed class CustomShape : GlobalProjectile

@@ -33,6 +33,11 @@ namespace Terraria
         public bool autoJump, jumpBoost, frogLegJumpBoost, desertBoots, runningOnSand;
         public static float jumpSpeed;
         public static int jumpHeight;
+        // P03-T04 Buff 观测只读字段（仅追加；默认值与真实 Player 一致，不改变既有成员语义）。
+        public int[] buffTime = Array.Empty<int>();
+        public int statDefense;
+        public float moveSpeed = 1f;
+        public float endurance;
         public Terraria.DataStructures.ExtraJumpState[] extraJumps = new Terraria.DataStructures.ExtraJumpState[10];
         public Span<Terraria.DataStructures.ExtraJumpState> ExtraJumps => extraJumps;
         public ref Terraria.DataStructures.ExtraJumpState GetJumpState(Terraria.ModLoader.ExtraJump jump) =>
@@ -205,5 +210,17 @@ namespace Terraria.ID
     {
         public const ushort Dirt=0, Stone=1, Plants=3, Torches=4, ClosedDoor=10, OpenDoor=11, Platforms=19, Count=693;
         public static class Sets { public static bool[] Platforms = new bool[1000]; }
+    }
+}
+
+namespace Terraria.ID
+{
+    // P03-T04 §4.6：Buff 分类使用的原版 BuffID 命名常量（数值同 Terraria 1.4.4；仅追加）。
+    public static class BuffID
+    {
+        public const int ObsidianSkin = 1, Regeneration = 2, Swiftness = 3, Ironskin = 5, MagicPower = 7,
+            Featherfall = 8, Archery = 16, Honey = 48, Campfire = 87, HeartLamp = 89, Mining = 104,
+            Summoning = 110, Lifeforce = 113, Endurance = 114, Rage = 115, Wrath = 116, Warmth = 124,
+            Bewitched = 150, Sharpened = 159, SugarRush = 192;
     }
 }

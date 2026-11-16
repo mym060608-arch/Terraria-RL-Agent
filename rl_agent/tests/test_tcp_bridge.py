@@ -91,7 +91,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_bad_requests(self):
         bad = [struct.pack("!I", n) for n in (0, 5, 65537, 2**32-1)]
-        bad += [b"\0\0\0\6\2\1\0\0\0\1", frame(3, 1), frame(1, 1, b"x")]
+        bad += [b"\0\0\0\6\2\1\0\0\0\1", frame(3, 1, b"x"), frame(1, 1, b"x")]
         for packet in bad:
             with self.subTest(packet=packet):
                 self.client.sock.sendall(packet)
@@ -136,6 +136,38 @@ class IntegrationTests(unittest.TestCase):
         for case in cases:
             with self.subTest(size=len(case)), self.assertRaises(ProtocolError): decode_snapshot(case)
 
+
+    def test_v2_observation_path_and_versions(self):
+        # 无快照：V1 与 V2 均返回 None（130），不伪造空向量。
+        self.assertIsNone(self.client.observation())
+        self.assertIsNone(self.client.observation_v2())
+        # 同一 Tick 发布 V1+V2 bundle：V2 走类型 3 -> 132，V1 类型 1 -> 129，二者同一次采样。
+        self.publish("v2 3 77 true")
+        v2 = self.client.observation_v2()
+        self.assertIsNotNone(v2)
+        self.assertEqual(len(v2.values), 3487)
+        self.assertEqual(v2.metadata["schema_version"], "observation-v2-1")
+        self.assertEqual(v2.metadata["dimension"], 3487)
+        self.assertEqual(v2.metadata["world_session_id"], 3)
+        self.assertEqual(v2.metadata["sample_sequence"], 77)
+        self.assertIsNotNone(v2.quality)
+        self.assertEqual(v2.quality.schema, "observation-quality-1")
+        self.assertFalse(v2.quality.capture_fault)
+        self.assertEqual(len(v2.quality.groups), 10)
+        v1 = self.client.observation()
+        self.assertIsNotNone(v1)
+        self.assertEqual(len(v1.values), 2755)
+        self.assertEqual(v1.metadata["schema_version"], "observation-v1-proposal-3")
+        self.assertEqual(v1.metadata["world_session_id"], 3)
+        self.assertIsNotNone(v1.quality)
+        # V1-only 发布：V1 无 quality 扩展，V2 请求为 None（不允许把 V1 冒充 V2）。
+        self.publish("1 5 true")
+        self.assertIsNone(self.client.observation_v2())
+        v1_only = self.client.observation()
+        self.assertIsNotNone(v1_only)
+        self.assertNotIn("quality_schema", v1_only.metadata)
+        self.assertIsNone(v1_only.quality)
+        self.client.disconnect()
 
 class FakePeerTests(unittest.TestCase):
     def run_peer(self, response, action, delay=0):

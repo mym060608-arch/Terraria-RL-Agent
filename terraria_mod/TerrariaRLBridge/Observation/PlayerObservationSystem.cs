@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using System.Globalization;
 using Terraria;
@@ -12,8 +13,11 @@ public sealed class PlayerObservationSystem : ModSystem
 {
 	private readonly PlayerObservationStream stream = new();
 	private ObservationV1Snapshot latestV1;
+	private ObservationV2Snapshot latestV2;
 	private ObservationV1Performance performance;
 	public ObservationV1Snapshot LatestV1 => SamplingAllowed ? Volatile.Read(ref latestV1) : null;
+	// V2 与 V1 同一 Tick、同一原始采样转换，空闲/暂停时一并失效，不单独再读游戏。
+	public ObservationV2Snapshot LatestV2 => SamplingAllowed ? Volatile.Read(ref latestV2) : null;
 	private readonly TargetObservationCollector targets = new();
 	private readonly AimWeaponSource aimWeapons = new();
 	private readonly HookObservationSource hooks = new();
@@ -21,6 +25,7 @@ public sealed class PlayerObservationSystem : ModSystem
 	private readonly TerrainObservationSource terrains = new();
 	private readonly EnvironmentObservationSource environments = new();
 	private readonly ProjectileObservationSource projectiles = new();
+	private readonly BuffObservationSource buffs = new();
 	private ProjectileDiagnostics projectileDiagnostics = new();
 	internal NpcIdentityRegistry NpcIdentities { get; } = new();
 	private static bool SamplingAllowed => !Main.dedServ && Main.netMode == NetmodeID.SinglePlayer &&
@@ -41,6 +46,7 @@ public sealed class PlayerObservationSystem : ModSystem
 		if (performance is { Count: > 0 } && !performance.Complete) Mod.Logger.Info(performance.Summary("interrupted_world_unload"));
 		performance = null;
 		Volatile.Write(ref latestV1, null);
+		Volatile.Write(ref latestV2, null);
 		stream.LeaveWorld();
 		projectileDiagnostics = new();
 		targets.Clear();
@@ -56,6 +62,7 @@ public sealed class PlayerObservationSystem : ModSystem
 		{
 			stream.ClearLatest();
 			Volatile.Write(ref latestV1, null);
+			Volatile.Write(ref latestV2, null);
 			return;
 		}
 
@@ -91,23 +98,54 @@ public sealed class PlayerObservationSystem : ModSystem
 		var terrain = terrains.Capture();
 		var environment = environments.Capture();
 		var projectile = projectiles.Capture(input);
-		bool logGroups = stream.Publish(result, Main.GameUpdateCount, true, target, aimWeapon, hook, movement, terrain, environment, projectile,
-			new(weaponInput.Present && !weaponInput.Dead && !weaponInput.Ghost, weaponInput.InputAvailable, true));
+		var buff = buffs.Capture();
+		var context = new ObservationSampleContext(weaponInput.Present && !weaponInput.Dead && !weaponInput.Ghost,
+			weaponInput.InputAvailable, true);
+		// 质量事实先于发布生成：一次采样只解释一次，V1 扩展与 V2 元数据共用同一份事实。
+		var draft = new PlayerObservationSample(0, 0, Main.GameUpdateCount, result, target, aimWeapon, hook,
+			movement, terrain, environment, projectile, context, buff);
+		ObservationQualityFacts quality = null;
+		try
+		{
+			quality = ObservationQualityClassifier.Classify(draft);
+			// 指纹来自同次采样的武器输入（原始哈希原文），不重新读取游戏状态。
+			if (quality != null && !string.IsNullOrEmpty(weaponInput.EquipmentSignature))
+				quality = quality with { FingerprintValue = weaponInput.EquipmentSignature };
+		}
+		catch (Exception) { quality = null; } // 分类失败时 V2 组装器回退为 capture-fault 事实，不伪造可信。
+		draft = draft with { Quality = quality };
+		bool logGroups = stream.Publish(draft, true);
 		long captured = Stopwatch.GetTimestamp();
 		Volatile.Write(ref latestV1, null);
+		Volatile.Write(ref latestV2, null);
 		if (stream.Latest is { } raw)
 		{
+			var signatureLog = aimWeapons.SignatureMismatchLog(raw.WorldSessionId, raw.SampleSequence, raw.GameTick);
+			if (signatureLog != null) Mod.Logger.Info(signatureLog);
 			var model = ObservationV1Assembler.Assemble(raw);
-			Volatile.Write(ref latestV1, model);
+			long assembledV1 = Stopwatch.GetTimestamp();
+			ObservationV2Snapshot modelV2 = null;
+			try { modelV2 = ObservationV2Assembler.Assemble(raw); }
+			catch (Exception ex) { Mod.Logger.Info("[P03-T04-V2] assembly_failed:" + ex.GetType().Name); }
 			long assembled = Stopwatch.GetTimestamp();
+			Volatile.Write(ref latestV1, model);
+			Volatile.Write(ref latestV2, modelV2);
 			double captureUs = (captured - started) * 1e6 / Stopwatch.Frequency;
 			double assemblyUs = (assembled - captured) * 1e6 / Stopwatch.Frequency;
+			double v2AssemblyUs = (assembled - assembledV1) * 1e6 / Stopwatch.Frequency;
+			// 性能记录保留 V1 口径（assembly_us 含 V2 转换），避免与历史 V1 报告混淆。
 			if (performance != null && raw.Context.InputAvailable && performance.Record(model, captureUs, assemblyUs, GC.GetAllocatedBytesForCurrentThread() - allocated))
 				Mod.Logger.Info(performance.Summary(performance.Complete ? "complete" : "progress"));
 			// 固定心跳限制摘要成本，首个真正可用样本立即留证。
 			if (raw.SampleSequence == 1 || raw.SampleSequence % 60 == 0 || performance?.FirstUsableSequence == raw.SampleSequence)
 				Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
 					$"[P02-T07-V1] schema_version={model.Metadata.SchemaVersion} session={raw.WorldSessionId} seq={raw.SampleSequence} tick={raw.GameTick} dimension={model.Dimension} validity={model.ValiditySummary} sample_usable={model.Metadata.SampleUsable} profile_matches={model.Metadata.ProfileMatches} active_profile_id={model.Metadata.ActiveProfileId} invalid_groups={model.InvalidGroups} capture_duration_us={captureUs:F3} assembly_duration_us={assemblyUs:F3}"));
+			if (modelV2 != null && (raw.SampleSequence == 1 || raw.SampleSequence % 60 == 0))
+				Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+					$"[P03-T04-V2] schema_version={ObservationV2Assembler.SchemaVersion} session={raw.WorldSessionId} seq={raw.SampleSequence} tick={raw.GameTick} dimension={modelV2.Dimension} quality_schema={ObservationQualityFacts.SchemaVersion} quality_digest={QualityDigest(raw.Quality)} v2_assembly_us={v2AssemblyUs:F3}"));
+			if (raw.SampleSequence == 1 || raw.SampleSequence % 60 == 0)
+				Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+					$"[P03-T04-QUALITY] session={raw.WorldSessionId} seq={raw.SampleSequence} tick={raw.GameTick} {DescribeQuality(raw.Quality ?? quality)}"));
 		}
 		if (stream.Latest is { } published && projectileDiagnostics.ShouldLog(published.SampleSequence, projectile, out var events))
 		{
@@ -150,6 +188,91 @@ public sealed class PlayerObservationSystem : ModSystem
 				? FormattableString.Invariant($"{id.WorldSessionId}/{id.WhoAmI}/{id.SpawnSequence}") : "null";
 			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
 				$"[P02-T03] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} target_valid={target.Valid} reason={target.InvalidReason} target_present={t.Present} target_relative_position=({t.RelativePositionX:R},{t.RelativePositionY:R}) target_relative_velocity=({t.RelativeVelocityX:R},{t.RelativeVelocityY:R}) target_health_ratio={t.HealthRatio:R} target_identity={identity} radius_px={TargetObservationCollector.DefaultRadius:R}"));
+			BuffObservationFields bf = buff.Fields;
+			Mod.Logger.Info(string.Create(CultureInfo.InvariantCulture,
+				$"[P03-T04-BUFF] session={sample.WorldSessionId} seq={sample.SampleSequence} tick={sample.GameTick} buff_valid={buff.Valid} reason={buff.InvalidReason} state={buff.State} count={bf.Count} min_remaining_ticks={bf.MinRemainingTicks} unknown_effect={bf.UnknownEffect} move_speed={bf.MoveSpeedMultiplier:R} defense={bf.StatDefense:R} life_max={bf.LifeMax:R} endurance={bf.Endurance:R} effects={DescribeBuffEffects(bf)}"));
 		}
+	}
+
+	// 仅格式化为日志摘要；不参与 V1/V2 向量编码。
+	private static string DescribeBuffEffects(in BuffObservationFields f)
+	{
+		if (f.EffectActive == null || f.EffectKnown == null || f.EffectActive.Length != 6 || f.EffectKnown.Length != 6) return "-";
+		string[] names = { "move_speed", "defense", "regen", "damage", "life_max", "hazard_immunity" };
+		var sb = new StringBuilder(96);
+		for (int i = 0; i < 6; i++)
+		{
+			if (!f.EffectActive[i]) continue;
+			if (sb.Length > 0) sb.Append(',');
+			sb.Append(names[i]).Append(f.EffectKnown[i] ? "" : ":unknown");
+		}
+		return sb.Length == 0 ? "-" : sb.ToString();
+	}
+
+	private static string DescribeQuality(ObservationQualityFacts q)
+	{
+		if (q == null) return "quality=unavailable";
+		var sb = new StringBuilder(384);
+		sb.Append("capture_fault=").Append(q.CaptureFault ? 1 : 0);
+		if (q.CaptureFaultCodes != null && q.CaptureFaultCodes.Count > 0)
+			sb.Append(" capture_fault_codes=").Append(string.Join(",", q.CaptureFaultCodes));
+		sb.Append(" context=").Append(q.Alive ? "alive" : "dead").Append('/').Append(q.InputAvailable ? "input" : "no_input").Append('/').Append(q.LifecycleNormal ? "lifecycle" : "lifecycle_abnormal");
+		sb.Append(" fingerprint=").Append(q.FingerprintVersion).Append(':').Append(ShortHash(q.FingerprintValue));
+		if (q.Groups != null)
+		{
+			sb.Append(" groups=");
+			for (int i = 0; i < q.Groups.Count; i++)
+			{
+				if (i > 0) sb.Append(';');
+				var g = q.Groups[i];
+				sb.Append(ObservationQualityGroups.Names[i]).Append('=').Append(g.ReadStatus).Append('/').Append(g.SupportStatus).Append('/').Append(g.Present ? 1 : 0);
+			}
+		}
+		if (q.Weapon != null)
+		{
+			sb.Append(" weapon={read=").Append(q.Weapon.ReadOk ? 1 : 0).Append(",measurement=").Append(q.Weapon.MeasurementValid ? 1 : 0)
+				.Append(",profile_matches=").Append(q.Weapon.ProfileMatches ? 1 : 0).Append(",diffs=");
+			if (q.Weapon.ProfileDifferences != null && q.Weapon.ProfileDifferences.Count > 0)
+				for (int i = 0; i < q.Weapon.ProfileDifferences.Count; i++)
+					sb.Append(i == 0 ? "" : "+").Append(q.Weapon.ProfileDifferences[i].Field);
+			else sb.Append("-");
+			if (q.Weapon.MeasurementReasonCodes != null && q.Weapon.MeasurementReasonCodes.Length > 0)
+				sb.Append(",reasons=").Append(string.Join("+", q.Weapon.MeasurementReasonCodes));
+			sb.Append('}');
+		}
+		if (q.Movement != null)
+		{
+			sb.Append(" movement={read=").Append(q.Movement.ReadOk ? 1 : 0).Append(",field_known=");
+			if (q.Movement.FieldKnown != null)
+				for (int i = 0; i < q.Movement.FieldKnown.Length; i++) sb.Append(q.Movement.FieldKnown[i] ? '1' : '0');
+			if (q.Movement.UnsupportedSources != null && q.Movement.UnsupportedSources.Length > 0)
+				sb.Append(",unsupported=").Append(string.Join("+", q.Movement.UnsupportedSources));
+			sb.Append('}');
+		}
+		if (q.Terrain.Total > 0) sb.Append(" terrain={known=").Append(q.Terrain.Known).Append(",unknown=").Append(q.Terrain.Unknown).Append(",error=").Append(q.Terrain.Error).Append('}');
+		if (q.Environment.Total > 0) sb.Append(" environment={known=").Append(q.Environment.Known).Append(",unknown=").Append(q.Environment.Unknown).Append(",error=").Append(q.Environment.Error).Append('}');
+		if (q.Target != null) sb.Append(" target={read=").Append(q.Target.ReadOk ? 1 : 0).Append(",scan=").Append(q.Target.ScanComplete ? 1 : 0).Append(",present=").Append(q.Target.Present ? 1 : 0).Append('}');
+		if (q.Projectiles != null) sb.Append(" projectiles={read=").Append(q.Projectiles.ReadOk ? 1 : 0).Append(",coverage=").Append(q.Projectiles.CoverageComplete ? 1 : 0).Append(",unsupported=").Append(q.Projectiles.UnsupportedCount).Append(",overflow=").Append(q.Projectiles.Overflow ? 1 : 0).Append('}');
+		return sb.ToString();
+	}
+
+	// 稳定短摘要：只用于日志节流比较，不进入任何向量或契约。
+	private static string QualityDigest(ObservationQualityFacts q)
+	{
+		if (q == null) return "unavailable";
+		var sb = new StringBuilder(64);
+		sb.Append(q.CaptureFault ? 'F' : 'f');
+		sb.Append(q.Alive ? 'A' : 'a').Append(q.InputAvailable ? 'I' : 'i').Append(q.LifecycleNormal ? 'L' : 'l');
+		if (q.Groups != null)
+			for (int i = 0; i < q.Groups.Count; i++) sb.Append((int)q.Groups[i].ReadStatus).Append((int)q.Groups[i].SupportStatus);
+		return sb.ToString();
+	}
+
+	private static string ShortHash(string value)
+	{
+		if (string.IsNullOrEmpty(value)) return "-";
+		int colon = value.LastIndexOf(':');
+		string hex = colon >= 0 && colon + 1 < value.Length ? value[(colon + 1)..] : value;
+		return hex.Length <= 12 ? hex : hex[..12];
 	}
 }

@@ -6,9 +6,10 @@ namespace TerrariaRLBridge.Observation;
 
 public readonly record struct ObservationField(string Name, int Offset, int Length);
 public readonly record struct ObservationPoint(float X, float Y);
+// P03-T04：Quality 为独立的 observation-quality-1 扩展事实，不改变 V1 任意已有字段语义。
 public sealed record ObservationV1Metadata(string SchemaVersion, ulong WorldSessionId, ulong SampleSequence,
     uint GameTick, ObservationPoint PlayerCenterWorld, string TargetIdentity, string ActiveProfileId,
-    bool ProfileMatches, bool SampleUsable);
+    bool ProfileMatches, bool SampleUsable, ObservationQualityFacts Quality = null);
 
 // 向量由转换器独占创建；外部只能索引读取或取得副本，不暴露底层数组。
 public sealed class ObservationV1Snapshot
@@ -119,7 +120,7 @@ public static class ObservationV1Assembler
             ? FormattableString.Invariant($"{id.WorldSessionId}/{id.WhoAmI}/{id.SpawnSequence}") : null;
         return new(v, reasons, new(SchemaVersion, s.WorldSessionId, s.SampleSequence, s.GameTick,
             valid[0] ? new(s.Player.CenterX, s.Player.CenterY) : default, identity,
-            s.AimWeapon.ProfileId ?? "", matches, usable), HasCaptureFault(s, reasons));
+            s.AimWeapon.ProfileId ?? "", matches, usable, s.Quality), HasCaptureFault(s, reasons));
     }
 
     private static bool HasCaptureFault(in PlayerObservationSample s, string[] reasons)

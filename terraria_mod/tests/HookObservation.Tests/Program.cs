@@ -127,4 +127,47 @@ Test("capture has no writes to live input equipment entities or lists", () => {
     var before=source.Capture(); var after=source.Capture(); Check(before==after && p.Center==new Vector(100,200) && p.controlHook && p.controlLeft);
     Check(h.active && h.ai[0]==2 && h.Center==new Vector(130,160) && list.SequenceEqual(p.grappling) && ReferenceEquals(item,p.miscEquips[4]));
 });
+Test("v2 facts no hook and equipped idle", () => {
+    var r=source.Capture(); var v=r.V2;
+    Check(r.Valid && v.ReadOk && v.SupportStatus==0 && !v.Equipped);
+    Check(v.ValueKnown.Length==6 && v.Values.Length==6 && v.ValueKnown[0]);
+    Check(!v.ValueKnown.Skip(1).Any(x=>x) && v.Values.All(x=>x==0) && v.ReasonCodes.Length==0);
+    Equip(); var i=source.Capture().V2;
+    Check(i.ReadOk && i.SupportStatus==0 && i.Equipped && i.ValueKnown.All(x=>x) && i.ReasonCodes.Length==0);
+    Check(i.Values.SequenceEqual(new[]{1f,0f,0f,0f,0f,0f}));
+});
+Test("v2 facts attached and flying match v1 fields", () => {
+    Equip(); Entities(Hook(0,2)); var r=source.Capture(); var a=r.V2;
+    Check(r.Valid && a.ReadOk && a.SupportStatus==0 && a.Equipped && a.ValueKnown.All(x=>x));
+    Check(a.Values.SequenceEqual(new[]{1f,1f,1f,1f,30f,-40f}));
+    Check(a.Values[4]==r.Fields.AnchorRelativeX && a.Values[5]==r.Fields.AnchorRelativeY);
+    Entities(Hook(0,1)); var f=source.Capture().V2;
+    Check(f.ReadOk && f.SupportStatus==0 && f.Equipped && f.ValueKnown.All(x=>x));
+    Check(f.Values.SequenceEqual(new[]{1f,1f,0f,0f,0f,0f}));
+});
+Test("v2 facts unsupported item projectile and state stay partial", () => {
+    Equip(); P().miscEquips[4].type=123; var u=source.Capture();
+    Check(!u.Valid && u.InvalidReason=="unsupported_hook_item");
+    Check(u.V2.ReadOk && u.V2.SupportStatus==1 && u.V2.Equipped && u.V2.ValueKnown[0] && u.V2.Values[0]==1f);
+    Check(!u.V2.ValueKnown[1] && u.V2.ReasonCodes.Contains("unsupported_hook_item"));
+    Equip(); P().miscEquips[4].shoot=99; var m=source.Capture();
+    Check(!m.Valid && m.V2.ReadOk && m.V2.SupportStatus==1 && m.V2.Equipped);
+    Check(m.V2.ReasonCodes.Contains("hook_item_projectile_mismatch"));
+    Equip(); Entities(Hook(0,0)); Main.projectile[0].aiStyle=0; var s=source.Capture();
+    Check(!s.Valid && s.InvalidReason=="unresolved_hook_state");
+    Check(!s.V2.ReadOk && s.V2.SupportStatus==2 && s.V2.ReasonCodes.Contains("unresolved_hook_state"));
+});
+Test("v2 facts unreadable read and unsupported player state", () => {
+    Equip(); P().dead=true; var d=source.Capture();
+    Check(!d.Valid && d.InvalidReason=="player_not_alive");
+    Check(d.V2.ReadOk && d.V2.SupportStatus==1 && d.V2.Equipped && d.V2.ValueKnown[0]);
+    Check(d.V2.ReasonCodes.Contains("player_not_alive"));
+    P().dead=false; P().mount.Active=true; var m=source.Capture();
+    Check(!m.Valid && m.InvalidReason=="unsupported_player_state");
+    Check(m.V2.ReadOk && m.V2.SupportStatus==1 && m.V2.Equipped && m.V2.ReasonCodes.Contains("unsupported_player_state"));
+    P().mount.Active=false; Main.player=null; var n=source.Capture();
+    Check(!n.Valid && n.InvalidReason.StartsWith("hook_read_failed"));
+    Check(!n.V2.ReadOk && n.V2.SupportStatus==2);
+    Check(n.V2.ValueKnown.Length==6 && n.V2.Values.Length==6);
+});
 Console.WriteLine($"{passed}/{passed} hook observation tests passed (synthetic game stubs, not in-game validation).");

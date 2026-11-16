@@ -480,4 +480,139 @@ for (int i = 0; i < iterations; i++) source.Capture();
 stopwatch.Stop();
 Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
     $"capture overhead (stub): {stopwatch.Elapsed.TotalMilliseconds / iterations:F4} ms/call over {iterations} calls; synthetic, not an engine measurement."));
+// ---- P03-T04 §4.2 V2 movement facts（纯映射器 + 真实 source 附加） ----
+MovementObservationInput V2Input() => new(true, false, false, 1f, false, true, false, false, false, 0, 0,
+    0, 0, 0f, false, 3f, 3f, 0.08f, 5.01f, 15, false);
+Test("v2 mapper baseline is fully known finite and repeats equal", () => {
+    var b = V2Input();
+    var v2 = MovementObservationMapper.MapV2(b);
+    Check(v2.ReadOk && v2.SupportStatus == MovementV2Facts.SupportKnown);
+    Check(v2.ValueKnown.Length == MovementV2Facts.ValueCount && v2.Values.Length == MovementV2Facts.ValueCount);
+    Check(v2.ValueKnown.All(x => x) && v2.Values.All(float.IsFinite));
+    Check(v2.Values[0] == 0f && v2.Values[4] == 0f && v2.Values[6] == 3f && v2.Values[7] == 3f);
+    Check(v2.Values[8] == 0.08f && v2.Values[9] == 5.01f && v2.Values[10] == 15f && v2.Values[11] == 0f);
+    Check(v2.ReasonCodes.Length == 0 && v2.UnsupportedSources.Length == 0);
+    var first = MovementObservationMapper.MapV2(b);
+    var second = MovementObservationMapper.MapV2(b);
+    Check(first == second && first.GetHashCode() == second.GetHashCode());
+    var copy = b;
+    MovementObservationMapper.MapV2(b);
+    // 纯映射器不得修改输入。
+    Check(b == copy);
+});
+Test("v2 unsupported dash masks only dash fields", () => {
+    var v2 = MovementObservationMapper.MapV2(V2Input() with { DashType = 4 });
+    Check(v2.ReadOk && v2.SupportStatus == MovementV2Facts.SupportPartial);
+    Check(!v2.ValueKnown[2] && !v2.ValueKnown[3] && v2.Values[2] == 0f && v2.Values[3] == 0f);
+    Check(v2.ValueKnown[0] && v2.ValueKnown[4] && v2.ValueKnown[6] && v2.ValueKnown[11]);
+    Check(v2.ReasonCodes.Contains("unsupported_dash_type"));
+    var dashing = MovementObservationMapper.MapV2(V2Input() with { DashType = 1, DashDelay = -1 });
+    Check(dashing.ValueKnown[2] && dashing.Values[2] == 1f && dashing.ValueKnown[3] && dashing.Values[3] == 0f);
+    var cooldown = MovementObservationMapper.MapV2(V2Input() with { DashType = 2, DashDelay = 10 });
+    Check(cooldown.Values[3] == 10f);
+});
+Test("v2 unlimited flight and invalid denominators mask ratio only", () => {
+    var unlimited = MovementObservationMapper.MapV2(V2Input() with { WingsLogic = 7, WingTimeMax = 180, WingTime = 180f, UnlimitedFlight = true });
+    Check(unlimited.ReadOk && !unlimited.ValueKnown[5] && unlimited.Values[5] == 0f);
+    Check(unlimited.ValueKnown[4] && unlimited.Values[4] == 1f);
+    Check(unlimited.ReasonCodes.Contains("unsupported_unlimited_flight"));
+    var zero = MovementObservationMapper.MapV2(V2Input() with { WingsLogic = 7, WingTimeMax = 0 });
+    Check(zero.ValueKnown[4] && !zero.ValueKnown[5] && zero.ReasonCodes.Contains("invalid_wing_time_max"));
+    var nonFinite = MovementObservationMapper.MapV2(V2Input() with { WingsLogic = 7, WingTimeMax = 180, WingTime = float.NaN });
+    Check(!nonFinite.ValueKnown[5] && nonFinite.ValueKnown[4] && nonFinite.ReasonCodes.Contains("invalid_wing_time"));
+    var partial = MovementObservationMapper.MapV2(V2Input() with { WingsLogic = 7, WingTimeMax = 180, WingTime = 135f });
+    Check(partial.ValueKnown[5] && partial.Values[5] == 0.75f && partial.SupportStatus == MovementV2Facts.SupportKnown);
+});
+Test("v2 invalid run and jump readings mask only affected fields", () => {
+    var run = MovementObservationMapper.MapV2(V2Input() with { NormalRunSpeedCap = 0f });
+    Check(run.ReadOk && !run.ValueKnown[6] && run.ValueKnown[7] && run.ValueKnown[8]);
+    Check(run.ReasonCodes.Count(x => x == "invalid_run_parameters") == 1);
+    Check(run.SupportStatus == MovementV2Facts.SupportPartial && run.Values[6] == 0f);
+    var accel = MovementObservationMapper.MapV2(V2Input() with { RunAcceleration = float.NaN });
+    Check(!accel.ValueKnown[8] && accel.ValueKnown[6] && accel.ValueKnown[7] && accel.Values[8] == 0f);
+    var jump = MovementObservationMapper.MapV2(V2Input() with { JumpLaunchSpeed = float.PositiveInfinity, JumpDurationTicks = -1 });
+    Check(!jump.ValueKnown[9] && !jump.ValueKnown[10] && jump.Values[9] == 0f && jump.Values[10] == 0f);
+    Check(jump.ReasonCodes.Count(x => x == "invalid_jump_parameters") == 1);
+    Check(jump.Values.All(float.IsFinite));
+});
+Test("v2 unreadable extra jumps mask exactly two fields", () => {
+    var v2 = MovementObservationMapper.MapV2(V2Input() with { ExtraJumpStateReadable = false, SupportedJumpEnabled = true });
+    Check(v2.ReadOk && !v2.ValueKnown[0] && !v2.ValueKnown[1] && v2.ValueKnown[11]);
+    Check(v2.Values[0] == 0f && v2.Values[1] == 0f);
+    Check(v2.ReasonCodes.Contains("extra_jump_state_unavailable"));
+});
+Test("v2 absent player is an explicit read failure", () => {
+    var v2 = MovementObservationMapper.MapV2(V2Input() with { Present = false });
+    Check(!v2.ReadOk && v2.SupportStatus == MovementV2Facts.SupportUnknown);
+    Check(v2.ValueKnown.Length == 12 && v2.Values.Length == 12 && v2.Values.All(value => value == 0f));
+    Check(v2.ReasonCodes.Contains("movement_player_missing"));
+    Check(!MovementObservationMapper.MapV2(V2Input() with { Present = false }).ValueKnown.Any(x => x));
+});
+Test("v2 source shares capture implementation and keeps v1 fields", () => {
+    P().dashType = 2; P().dashDelay = 10;
+    P().wingsLogic = 7; P().wingTimeMax = 180; P().wingTime = 135f;
+    P().extraJumps[ExtraJump.BlizzardInABottle.Type].Enable();
+    P().extraJumps[ExtraJump.BlizzardInABottle.Type].Available = true;
+    var withRaw = source.Capture(out var raw);
+    var plain = source.Capture();
+    Check(withRaw == plain);
+    Check(raw.Present && raw.ExtraJumpStateReadable && raw.DashType == 2 && raw.DashDelay == 10);
+    Check(raw.WingsLogic == 7 && raw.WingTimeMax == 180 && raw.WingTime == 135f);
+    Check(raw.SupportedJumpEnabled && raw.SupportedJumpAvailable);
+    Check(plain.Valid && plain.Fields.DashCooldownTicks == 10 && plain.Fields.FlightRemainingRatio == 0.75f);
+    Check(plain.V2.ReadOk && plain.V2.SupportStatus == MovementV2Facts.SupportKnown);
+    Check(plain.V2.Values[2] == 1f && plain.V2.Values[3] == 10f && plain.V2.Values[5] == 0.75f);
+    Check(plain.V2.UnsupportedSources.Length == 0);
+});
+Test("v2 source diagnoses unsupported sources as partial facts", () => {
+    P().extraJumps[ExtraJump.Flipper.Type].Enable();
+    P().rocketBoots = 1;
+    var r = source.Capture(out _);
+    Check(r.Valid && r.UnsupportedSources == "flipper,rocket_boots");
+    Check(r.V2.ReadOk && r.V2.SupportStatus == MovementV2Facts.SupportPartial);
+    Check(r.V2.UnsupportedSources.SequenceEqual(new[] { "flipper", "rocket_boots" }));
+    Check(r.V2.ValueKnown.All(x => x));
+});
+Test("v2 source keeps v1 failure reasons while facts stay per-field", () => {
+    P().dashType = 4;
+    var dash = source.Capture(out var dashRaw);
+    Check(!dash.Valid && dash.InvalidReason == "unsupported_dash_type" && dash.Fields == default && dash.State == "invalid");
+    Check(dashRaw.DashType == 4 && dash.V2.ReadOk && dash.V2.SupportStatus == MovementV2Facts.SupportPartial);
+    Check(!dash.V2.ValueKnown[2] && !dash.V2.ValueKnown[3] && dash.V2.ReasonCodes.Contains("unsupported_dash_type"));
+    Reset();
+    P().wingsLogic = 7; P().wingTimeMax = 180; P().wingTime = 180f; P().empressBrooch = true;
+    var flight = source.Capture(out _);
+    Check(!flight.Valid && flight.InvalidReason == "unsupported_unlimited_flight");
+    Check(flight.V2.ReadOk && !flight.V2.ValueKnown[5] && flight.V2.ValueKnown[4]);
+    Check(flight.V2.ReasonCodes.Contains("unsupported_unlimited_flight"));
+    Reset();
+    P().maxRunSpeed = float.NaN;
+    var run = source.Capture(out _);
+    Check(!run.Valid && run.InvalidReason == "invalid_run_parameters");
+    Check(run.V2.ReadOk && !run.V2.ValueKnown[6] && run.V2.ValueKnown[7] && run.V2.ValueKnown[8]);
+    Reset();
+    P().dead = true;
+    var dead = source.Capture(out var deadRaw);
+    Check(!dead.Valid && dead.InvalidReason == "movement_player_not_alive" && deadRaw.Present && deadRaw.Dead);
+    // V2 是容错视图：死亡不使整组 unknown，V1 仍 fail closed。
+    Check(dead.V2.ReadOk && dead.V2.ValueKnown.All(x => x));
+});
+Test("v2 movement facts feed quality classifier field masks", () => {
+    var input = V2Input();
+    var player = PlayerObservationMapper.Map(new PlayerObservationInput(true, 0, 0, 100, 100, false, 1, 1, 100, 100));
+    var known = MovementObservationMapper.Map(input) with { V2 = MovementObservationMapper.MapV2(input) };
+    var knownQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player, Movement: known));
+    Check(knownQuality.Groups[ObservationQualityGroups.Movement].ReadStatus == ObservationReadStatus.Ok);
+    Check(knownQuality.Groups[ObservationQualityGroups.Movement].SupportStatus == ObservationSupportStatus.Known);
+    Check(knownQuality.Movement.ReadOk && knownQuality.Movement.FieldKnown.All(x => x));
+    var partial = MovementObservationMapper.Map(input) with { V2 = MovementObservationMapper.MapV2(input with { NormalRunSpeedCap = 0f }) };
+    var partialQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player, Movement: partial));
+    Check(partialQuality.Groups[ObservationQualityGroups.Movement].SupportStatus == ObservationSupportStatus.Partial);
+    Check(!partialQuality.Movement.FieldKnown[6] && partialQuality.Movement.FieldKnown[7]);
+    Check(partialQuality.Movement.ReasonCodes.Contains("invalid_run_parameters"));
+    var absent = MovementObservationMapper.Map(input) with { V2 = MovementV2Facts.Unavailable("movement_player_missing") };
+    var absentQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player, Movement: absent));
+    Check(absentQuality.Groups[ObservationQualityGroups.Movement].ReadStatus == ObservationReadStatus.Error);
+    Check(!absentQuality.Movement.ReadOk);
+});
 Console.WriteLine($"{passed}/{passed} movement observation tests passed (synthetic game stubs, not in-game validation).");

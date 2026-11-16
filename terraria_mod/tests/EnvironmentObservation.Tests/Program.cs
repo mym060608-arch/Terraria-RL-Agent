@@ -117,4 +117,30 @@ Test("system sampling logging pause and world lifecycle", () => {
     Check(system.Latest.Value.WorldSessionId==2 && system.Latest.Value.SampleSequence==1 && system.Latest.Value.Environment.Valid);
     Main.netMode=1; system.PostUpdateEverything(); Check(system.Latest==null);
 });
+Test("cell status separates known unknown and error", () => {
+    var r=source.Capture(); var s=r.CellStatus;
+    Check(r.Valid && s!=null && s.GetLength(0)==17 && s.GetLength(1)==17);
+    for(int row=0;row<17;row++) for(int col=0;col<17;col++) Check(s[row,col]==EnvironmentCellStatus.Known);
+    Put(6,8,Brick(37)); var u=source.Capture();
+    Check(!u.Valid && u.CellStatus[6,8]==EnvironmentCellStatus.Unknown && u.CellStatus[6,7]==EnvironmentCellStatus.Known);
+    Check(!u.Fields.environment_hazard_known[6,8] && u.Fields.environment_hazard_known[6,7]);
+    Reset();
+    Main.tile.ThrowAt=(50,50); var e=source.Capture();
+    Check(!e.Valid && e.CellStatus[6,8]==EnvironmentCellStatus.Error && e.CellStatus[6,7]==EnvironmentCellStatus.Known);
+    Check(!e.Fields.environment_hazard_known[6,8] && e.Fields.environment_hazard_known[6,7]);
+});
+Test("cell status boundary unknown and invalid breath retains grid", () => {
+    P().Center=new(1,808);
+    var b=source.Capture();
+    Check(b.Valid && b.CellStatus[6,7]==EnvironmentCellStatus.Unknown && b.CellStatus[6,8]==EnvironmentCellStatus.Known);
+    var bad=EnvironmentObservationMapper.Capture(true,808,808,-1,200,source);
+    Check(!bad.Valid && bad.InvalidReason=="environment_breath_invalid");
+    Check(bad.CellStatus[6,8]==EnvironmentCellStatus.Known && bad.Fields.environment_hazard_known[6,8] && bad.Fields.environment_breath_ratio==0);
+});
+Test("invalid environment group keeps all cells unknown and never null", () => {
+    Main.player=Array.Empty<Player>();
+    var r=source.Capture();
+    Check(!r.Valid && r.InvalidReason=="environment_player_missing" && r.CellStatus!=null);
+    for(int row=0;row<17;row++) for(int col=0;col<17;col++) Check(r.CellStatus[row,col]==EnvironmentCellStatus.Unknown);
+});
 Console.WriteLine($"{passed}/{passed} passed");

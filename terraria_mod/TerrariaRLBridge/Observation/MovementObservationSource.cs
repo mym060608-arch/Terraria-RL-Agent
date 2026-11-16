@@ -25,16 +25,21 @@ public sealed class MovementObservationSource
 		(ExtraJump.SantankMount, "santank_mount", false)
 	};
 
-	public MovementObservationResult Capture()
+	public MovementObservationResult Capture() => Capture(out _);
+
+	// P03-T04 §4.2：一次采集、两条视图。V1 结果字段与理由字符串完全不变，
+	// 同时返回映射用的原始输入并附上 V2 事实。
+	public MovementObservationResult Capture(out MovementObservationInput rawInput)
 	{
+		rawInput = default;
 		RawMovement raw = default;
 		try
 		{
 			if (Main.myPlayer < 0 || Main.myPlayer >= Main.player.Length)
-				return MovementObservationMapper.Invalid("movement_player_missing");
+				return Failure("movement_player_missing", raw, rawInput);
 			var player = Main.player[Main.myPlayer];
-			if (player == null || !player.active) return MovementObservationMapper.Invalid("movement_player_missing");
-			if (player.mount == null) return Failure("mount_state_unavailable", raw);
+			if (player == null || !player.active) return Failure("movement_player_missing", raw, rawInput);
+			if (player.mount == null) return Failure("mount_state_unavailable", raw, rawInput);
 			bool vanillaOnly = true;
 			foreach (var mod in ModLoader.Mods)
 				if (mod.Name != "ModLoader" && mod.Name != "TerrariaRLBridge") vanillaOnly = false;
@@ -55,16 +60,22 @@ public sealed class MovementObservationSource
 			raw = new RawMovement(dashType, dashDelay, wingsLogic, wingTimeMax, wingTime, blockExtraJumps,
 				player.desertBoots, player.runningOnSand, player.jumpBoost, player.frogLegJumpBoost,
 				player.jumpSpeedBoost);
-			if (player.ExtraJumps.Length == 0) return Failure("extra_jump_state_unavailable", raw);
+			// ExtraJumps 尚未读取前，两个额外跳跃能力字段不可信；其余原始读数已可用。
+			rawInput = new MovementObservationInput(true, player.dead, player.ghost, player.gravDir,
+				player.mount.Active, vanillaOnly, false, false, blockExtraJumps,
+				dashType, dashDelay, wingsLogic, wingTimeMax, wingTime, player.empressBrooch,
+				normalRunSpeedCap, sprintSpeedCap, runAcceleration, jumpLaunchSpeed, jumpDurationTicks,
+				autoJump, false);
+			if (player.ExtraJumps.Length == 0) return Failure("extra_jump_state_unavailable", raw, rawInput);
 			var enabled = new List<string>();
 			var unsupported = new List<string>();
 			bool jumpEnabled = false, jumpAvailable = false;
 			foreach (var entry in Catalog())
 			{
 				var jump = entry.Jump;
-				if (jump == null) return Failure("extra_jump_catalog_unavailable", raw);
+				if (jump == null) return Failure("extra_jump_catalog_unavailable", raw, rawInput);
 				if (jump.Type < 0 || jump.Type >= player.ExtraJumps.Length)
-					return Failure("extra_jump_index_out_of_range", raw);
+					return Failure("extra_jump_index_out_of_range", raw, rawInput);
 				// 只读拷贝状态，不调用 Enable/Disable/Start/Stop/ResetEnabled 等会修改游戏状态的方法。
 				ExtraJumpState jumpState = player.GetJumpState(jump);
 				if (!jumpState.Enabled) continue;
@@ -83,11 +94,13 @@ public sealed class MovementObservationSource
 			// 火箭靴飞行与翅膀字段无关，但属于未支持能力，必须显式诊断。
 			// rocketBoots > 0 才表示生效能力；rocketTime 是剩余资源，rocketTimeMax 无装备也默认为 7。
 			if (player.rocketBoots > 0) unsupported.Add("rocket_boots");
-			var input = new MovementObservationInput(true, player.dead, player.ghost, player.gravDir,
-				player.mount.Active, vanillaOnly, jumpEnabled, jumpAvailable, blockExtraJumps,
-				dashType, dashDelay, wingsLogic, wingTimeMax, wingTime, player.empressBrooch,
-				normalRunSpeedCap, sprintSpeedCap, runAcceleration, jumpLaunchSpeed, jumpDurationTicks,
-				autoJump);
+			var input = rawInput with
+			{
+				SupportedJumpEnabled = jumpEnabled,
+				SupportedJumpAvailable = jumpAvailable,
+				ExtraJumpStateReadable = true
+			};
+			rawInput = input;
 			var result = Apply(MovementObservationMapper.Map(input), raw);
 			string dash = dashType == 0 ? "none" : dashDelay > 0 ? "cooldown" : dashDelay < 0 ? "dashing" : "ready";
 			string flight = wingsLogic <= 0 ? "none" : wingTime <= 0f ? "wings_exhausted" : "wings";
@@ -103,12 +116,15 @@ public sealed class MovementObservationSource
 					$"jumps={jumps};available={result.Fields.ExtraJumpAvailable};dash={dash};flight={flight};" +
 					$"run={runToken};jump={jumpToken};auto_jump={result.Fields.AutoJumpEnabled}")
 				: "invalid";
+			var v2 = MovementObservationMapper.MapV2(input);
+			if (unsupported.Count > 0)
+				v2 = v2 with { UnsupportedSources = unsupported.ToArray(), SupportStatus = MovementV2Facts.SupportPartial };
 			return result with
 			{
-				State = state, EnabledJumps = Join(enabled), UnsupportedSources = Join(unsupported)
+				State = state, EnabledJumps = Join(enabled), UnsupportedSources = Join(unsupported), V2 = v2
 			};
 		}
-		catch (Exception e) { return Failure("movement_read_failed:" + e.GetType().Name, raw); }
+		catch (Exception e) { return Failure("movement_read_failed:" + e.GetType().Name, raw, rawInput); }
 	}
 
 	private static string Join(List<string> values) => values.Count == 0 ? "-" : string.Join(",", values);
@@ -127,6 +143,12 @@ public sealed class MovementObservationSource
 			FrogLegBoost = raw.FrogLegBoost, JumpSpeedBoost = raw.JumpSpeedBoost
 		};
 
-	private static MovementObservationResult Failure(string reason, RawMovement raw) =>
-		Apply(MovementObservationMapper.Invalid(reason), raw);
+	// V1 失败语义不变；V2 只作为同一输入的追加事实视图，玩家不可读时明确 ReadOk=false。
+	private static MovementObservationResult Failure(string reason, RawMovement raw, MovementObservationInput input) =>
+		Apply(MovementObservationMapper.Invalid(reason), raw) with
+		{
+			V2 = input.Present
+				? MovementObservationMapper.MapV2(input)
+				: MovementV2Facts.Unavailable("movement_player_missing")
+		};
 }

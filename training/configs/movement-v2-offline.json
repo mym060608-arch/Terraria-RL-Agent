@@ -1,0 +1,42 @@
+{
+  "env": {
+    "action_ticks": 4,
+    "max_episode_steps": 200,
+    "num_envs": 1,
+    "observation_version": "v2",
+    "port": 7778,
+    "required_fingerprint": null,
+    "task_contract": "movement-generalization-1",
+    "timeout": 5.0
+  },
+  "model": {
+    "policy_id": "synthetic-movement-policy",
+    "version": "mv-240b2f7664d7ae89"
+  },
+  "name": "movement-v2-offline-smoke",
+  "policy": {
+    "normalization_version": "policy-normalization-1",
+    "policy_observation_version": "policy-observation-1"
+  },
+  "reproducibility": {
+    "code_revision": "1025bcda3f032f954e968714ecd06bcfcca1c389",
+    "created_at_utc": "2026-11-16T08:45:06Z",
+    "dirty": true
+  },
+  "reward": {
+    "direction": 1,
+    "max_step_displacement_px": 256.0,
+    "target_distance_px": 160.0
+  },
+  "schema": "experiment-config-1",
+  "seed": 7,
+  "versions": {
+    "action_protocol": "tcp-action-v2",
+    "admission_schema": "task-admission-1",
+    "control": "remote-actions-1",
+    "game_version": "v1.4.4.9",
+    "observation_schema": "observation-v2-1",
+    "quality_schema": "observation-quality-1",
+    "tmodloader_version": "v2026.8.3.0"
+  }
+}

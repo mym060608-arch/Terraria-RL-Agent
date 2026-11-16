@@ -306,4 +306,295 @@ Test("ammo and projectile anomalies stay independent diagnostics", () => {
     Check(system.Latest.Value.AimWeapon.Diagnostics.AmmoStatus=="musket_ball_available");
     Check(system.Latest.Value.AimWeapon.Diagnostics.ProjectileSlot==-1 && p.SelectedAmmo.stack==12);
 });
+// 测试专用历史 oracle：逐句冻结 50684f4 的算法，不用于运行时诊断。
+string LegacySignature(Player p, Item item) {
+    float speed = p.GetAttackSpeed(item.DamageType);
+    if (!float.IsFinite(speed) || speed <= 0 || !float.IsFinite(item.scale) || item.scale <= 0)
+        throw new InvalidOperationException("non_finite_or_invalid_modifier");
+    var data = new StringBuilder(FormattableString.Invariant($"equipment-v1|{p.width}|{p.height}|{item.scale:R}|{speed:R}|"));
+    foreach(var equipment in p.armor) data.Append(equipment.type).Append(':').Append(equipment.prefix).Append(';');
+    data.Append('|');
+    foreach(var equipment in p.miscEquips) data.Append(equipment.type).Append(':').Append(equipment.prefix).Append(';');
+    data.Append('|');
+    foreach(int buff in p.buffType) data.Append(buff.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(';');
+    return "equipment-v1:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(data.ToString())));
+}
+JsonDocument SignatureJson(string line) => JsonDocument.Parse(line["[P03-T04-SIGNATURE] ".Length..]);
+Test("signature historical algorithm differential including all slots and modifiers", () => {
+    var culture = System.Globalization.CultureInfo.CurrentCulture;
+    try {
+        foreach(string name in new[]{"en-US","fr-FR","zh-CN"}) {
+            System.Globalization.CultureInfo.CurrentCulture = new(name);
+            Setup(); Configure(); var source = new AimWeaponSource(); source.Load(system.Mod);
+            var p = Main.player[0]; var random = new Random(42);
+            for(int n=0;n<64;n++) {
+                p.width=20+n; p.height=42+n; p.AttackSpeed=1+n*.01f; p.HeldItem.scale=1+n*.02f;
+                p.armor=Enumerable.Range(0,n%21).Select(i=>new Item{type=random.Next(0,1000),prefix=random.Next(0,85)}).ToArray();
+                p.miscEquips=Enumerable.Range(0,n%6).Select(i=>new Item{type=i,prefix=i}).ToArray();
+                p.buffType=Enumerable.Range(0,n%23).Select(i=>i%3==0?0:i).ToArray();
+                var r=source.Capture(out var raw);
+                Check(raw.EquipmentSignature==LegacySignature(p,p.HeldItem));
+                Check(n==0 ? r.Weapon.Valid && r.ProfileMatches :
+                    r.Weapon.InvalidReason=="equipment_signature_mismatch" && !r.ProfileMatches);
+            }
+        }
+    } finally {System.Globalization.CultureInfo.CurrentCulture=culture;}
+});
+Test("signature log uses exact hashed snapshot and cannot change validation", () => {
+    Setup(); Configure(); var p=Main.player[0];
+    p.armor=new[]{new Item{type=0,prefix=0},new Item{type=54,prefix=7}};
+    p.miscEquips=new[]{new Item{type=84,prefix=0}}; p.buffType=new[]{0,26,0};
+    p.HeldItem.scale=1.25f; p.AttackSpeed=1.5f;
+    var source=new AimWeaponSource(); source.Load(system.Mod);
+    var before=source.Capture(out var raw);
+    using var doc=SignatureJson(source.SignatureMismatchLog(7,1,99)); var d=doc.RootElement;
+    const string payload="equipment-v1|20|42|1.25|1.5|0:0;54:7;|84:0;|0;26;0;";
+    Check(d.GetProperty("hash_input_utf8").GetString()==payload);
+    Check(d.GetProperty("actual").GetString()==raw.EquipmentSignature);
+    Check("equipment-v1:"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(payload)))==raw.EquipmentSignature);
+    Check(d.GetProperty("armor_type_prefix_by_slot")[1].GetString()=="54:7");
+    Check(d.GetProperty("buff_type_by_slot").GetArrayLength()==3 && d.GetProperty("buff_type_by_slot")[2].GetString()=="0");
+    Check(d.GetProperty("width").GetString()=="20" && d.GetProperty("height").GetString()=="42");
+    Check(d.GetProperty("item_scale").GetString()=="1.25" && d.GetProperty("attack_speed").GetString()=="1.5");
+    var after=source.Capture(out var afterRaw); Check(before==after && raw==afterRaw);
+    // 在 Capture 后改变游戏替身，日志必须仍是 Capture 时的输入，不能重读。
+    p.armor[1].prefix=9; p.buffType[1]=3; p.HeldItem.scale=2;
+    using var retained=SignatureJson(source.SignatureMismatchLog(7,301,399));
+    Check(retained.RootElement.GetProperty("hash_input_utf8").GetString()==payload);
+    Check(p.armor[1].prefix==9 && p.buffType[1]==3 && p.HeldItem.scale==2);
+});
+Test("signature mismatch only cadence cannot be bypassed by changing buff or recovery", () => {
+    Setup(); Configure(); var p=Main.player[0]; var log=system.Mod.Logger.Lines; log.Clear();
+    system.PostUpdateEverything(); Check(!log.Any(x=>x.StartsWith("[P03-T04-SIGNATURE]")));
+    p.buffType=new[]{1}; system.PostUpdateEverything();
+    var first=system.Latest.Value;
+    Check(first.AimWeapon.Weapon.InvalidReason=="equipment_signature_mismatch");
+    for(int n=0;n<299;n++) {
+        p.buffType=n%2==0?Array.Empty<int>():new[]{n+2}; system.PostUpdateEverything();
+    }
+    Check(log.Count(x=>x.StartsWith("[P03-T04-SIGNATURE]"))==1);
+    p.buffType=new[]{5}; system.PostUpdateEverything();
+    Check(log.Count(x=>x.StartsWith("[P03-T04-SIGNATURE]"))==2);
+    Check(!system.LatestV1.Metadata.SampleUsable && !system.Latest.Value.AimWeapon.ProfileMatches);
+    p.buffType=Array.Empty<int>(); system.PostUpdateEverything();
+    Check(system.Latest.Value.AimWeapon.Weapon.Valid);
+    system.OnWorldLoad(); p.buffType=new[]{6}; system.PostUpdateEverything();
+    Check(log.Count(x=>x.StartsWith("[P03-T04-SIGNATURE]"))==3);
+});
+Test("signature trace clears on matching missing and failed reads; slot ordering remains exact", () => {
+    Setup(); Configure(); var source=new AimWeaponSource(); source.Load(system.Mod); var p=Main.player[0];
+    p.buffType=new[]{1,0}; source.Capture(out var a);
+    p.buffType=new[]{0,1}; source.Capture(out var b); Check(a.EquipmentSignature!=b.EquipmentSignature);
+    p.buffType=new[]{0,1,0}; source.Capture(out var c); Check(b.EquipmentSignature!=c.EquipmentSignature);
+    p.buffType=Array.Empty<int>(); source.Capture(out _); Check(source.SignatureMismatchLog(1,1,0)==null);
+    p.buffType=new[]{1}; source.Capture(out _); p.HeldItem=null;
+    source.Capture(out _); Check(source.SignatureMismatchLog(1,301,0)==null);
+    p.HeldItem=new Item(); p.active=false; source.Capture(out _); Check(source.SignatureMismatchLog(1,601,0)==null);
+});
+// ---- P03-T04 §4.1 V2 weapon facts（纯映射器 + 真实 source 附加） ----
+Test("v2 signature-only mismatch keeps measurement valid with one ordered difference", () => {
+    var matched = WeaponV2Mapper.Map(input, profile, true, "");
+    Check(matched.ReadOk && matched.MeasurementValid && matched.Present && matched.ProfileMatches);
+    Check(matched.ProfileDifferences.Length == 0 && matched.SupportStatus == WeaponV2Mapper.SupportKnown);
+    var changed = WeaponV2Mapper.Map(input with { EquipmentSignature = "equipment-v1:OTHER" }, profile, true, "");
+    Check(changed.ReadOk && changed.MeasurementValid && !changed.ProfileMatches);
+    Check(changed.ProfileDifferences.Length == 1);
+    Check(changed.ProfileDifferences[0].Field == "equipment_signature");
+    Check(changed.ProfileDifferences[0].Expected == "synthetic" && changed.ProfileDifferences[0].Actual == "equipment-v1:OTHER");
+    Check(changed.SupportStatus == WeaponV2Mapper.SupportPartial);
+    Check(changed.Category == WeaponV2Mapper.CategorySwingMelee && changed.AttackMode == WeaponV2Mapper.AttackSwing);
+});
+Test("v2 type prefix and base timing differences stay measurable in fixed order", () => {
+    var facts = WeaponV2Mapper.Map(input with { Type = 2, Prefix = 1, UseTime = 21, UseAnimation = 22 }, profile, true, "");
+    Check(facts.ReadOk && facts.MeasurementValid && !facts.ProfileMatches);
+    string[] order = facts.ProfileDifferences.Select(d => d.Field).ToArray();
+    Check(order.SequenceEqual(new[] { "weapon_type", "weapon_prefix", "base_use_ticks", "base_animation_ticks" }));
+    Check(facts.ProfileDifferences[0].Expected == "1" && facts.ProfileDifferences[0].Actual == "2");
+    Check(facts.ProfileDifferences[2].Expected == "20" && facts.ProfileDifferences[2].Actual == "21");
+    // 非匹配类型的 profile 范围不可信，必须 mask=0。
+    Check(!facts.ValueKnown[7]);
+    Check(facts.SupportStatus == WeaponV2Mapper.SupportPartial);
+});
+Test("v2 negative timer invalidates measurement without losing identity differences", () => {
+    var facts = WeaponV2Mapper.Map(input with { EquipmentSignature = "changed", Animation = -1, Timer = -2 }, profile, true, "");
+    Check(facts.ReadOk && !facts.MeasurementValid);
+    Check(facts.ProfileDifferences.Length == 1 && facts.ProfileDifferences[0].Field == "equipment_signature");
+    Check(facts.MeasurementReasonCodes.Contains("weapon_negative_timer"));
+    Check(!facts.ValueKnown[2] && !facts.ValueKnown[3] && facts.Values[2] == 0f && facts.Values[3] == 0f);
+    Check(facts.ValueKnown[0] && facts.ValueKnown[1]);
+});
+Test("v2 read failure, profile and state codes are stable", () => {
+    var failed = WeaponV2Mapper.Map(input, profile, true, "", readOk: false);
+    Check(!failed.ReadOk && !failed.MeasurementValid);
+    Check(failed.MeasurementReasonCodes.SequenceEqual(new[] { "weapon_read_failed" }));
+    Check(failed.ValueKnown.Length == 10 && failed.SupportStatus == WeaponV2Mapper.SupportUnknown);
+    var missing = WeaponV2Mapper.Map(input, null, true, "");
+    Check(missing.ReadOk && !missing.MeasurementValid && missing.MeasurementReasonCodes.Contains("weapon_profile_missing"));
+    Check(missing.ProfileDifferences.Length == 0);
+    var invalid = WeaponV2Mapper.Map(input, profile, false, "profile_load_failed:FormatException");
+    Check(invalid.MeasurementReasonCodes.Contains("weapon_profile_invalid"));
+    var state = WeaponV2Mapper.Map(input with { AllowedState = false }, profile, true, "");
+    Check(!state.MeasurementValid && state.MeasurementReasonCodes.Contains("weapon_state_unsupported"));
+    var hybrid = WeaponV2Mapper.Map(input, profile with { AttackMode = "hybrid" }, true, "");
+    Check(!hybrid.MeasurementValid && hybrid.MeasurementReasonCodes.Contains("weapon_hybrid_unsupported"));
+    Check(hybrid.AttackMode == WeaponV2Mapper.AttackHybrid);
+    var template = WeaponV2Mapper.Map(input with { Channel = true }, profile, true, "");
+    Check(template.MeasurementReasonCodes.Contains("weapon_template_mismatch"));
+    var nonFinite = WeaponV2Mapper.Map(input, profile with { RangeReachPx = float.NaN }, true, "");
+    Check(nonFinite.MeasurementReasonCodes.Contains("weapon_non_finite"));
+});
+Test("v2 empty hand is a known absence and categories derive from actual fields", () => {
+    var empty = WeaponV2Mapper.Map(input with { Type = 0 }, profile, true, "");
+    Check(empty.ReadOk && !empty.Present && !empty.MeasurementValid);
+    Check(empty.SupportStatus == WeaponV2Mapper.SupportKnown);
+    Check(empty.Category == WeaponV2Mapper.CategoryEmpty && empty.AttackMode == WeaponV2Mapper.AttackUnknown);
+    Check(empty.ProfileDifferences.Length == 0);
+    Check(WeaponV2Mapper.CategoryOf(input with { UseStyle = 3 }) == WeaponV2Mapper.CategoryThrustMelee);
+    Check(WeaponV2Mapper.CategoryOf(input with { UseStyle = 5, Shoot = 10, NoMelee = true, UseAmmo = 97 }) == WeaponV2Mapper.CategoryRangedGun);
+    Check(WeaponV2Mapper.CategoryOf(input with { UseStyle = 5, Shoot = 10, NoMelee = true, UseAmmo = 0 }) == WeaponV2Mapper.CategoryMagicProjectile);
+    Check(WeaponV2Mapper.CategoryOf(input with { UseStyle = 7, Shoot = 0, NoMelee = false }) == WeaponV2Mapper.CategoryOtherUnknown);
+    Check(WeaponV2Mapper.AttackModeOf(null, WeaponV2Mapper.CategoryRangedGun) == WeaponV2Mapper.AttackProjectile);
+});
+Test("v2 value arrays are fixed length finite and unknown attributes stay masked", () => {
+    var facts = WeaponV2Mapper.Map(input with { EquipmentSignature = "changed" }, profile, true, "");
+    Check(facts.ValueKnown.Length == WeaponV2Mapper.ValueCount && facts.Values.Length == WeaponV2Mapper.ValueCount);
+    Check(facts.Values.All(value => float.IsFinite(value)));
+    Check(!facts.ValueKnown[4] && !facts.ValueKnown[5] && !facts.ValueKnown[6]);
+    Check(facts.Values[4] == 0f && facts.Values[5] == 0f && facts.Values[6] == 0f);
+    Check(facts.ValueKnown[7] && facts.Values[7] == 60f && facts.ValueKnown[8] && facts.ValueKnown[9]);
+    Check(facts.AmmoStatus == WeaponV2Mapper.AmmoNotRequired);
+    var ammo = WeaponV2Mapper.Map(input with { UseAmmo = 97, AmmoStatus = 3 }, profile, true, "");
+    Check(ammo.AmmoStatus == WeaponV2Mapper.AmmoUnknown);
+});
+Test("v2 source attaches facts with read-only ammo query", () => {
+    Setup(); Configure(); var p = Main.player[0];
+    var source = new AimWeaponSource(); source.Load(system.Mod);
+    var r = source.Capture(out var raw);
+    Check(r.Weapon.Valid && r.V2.ReadOk && r.V2.MeasurementValid && r.V2.Present);
+    Check(r.V2.ProfileMatches && r.V2.SupportStatus == WeaponV2Mapper.SupportKnown);
+    Check(r.V2.Category == WeaponV2Mapper.CategoryRangedGun && r.V2.AttackMode == WeaponV2Mapper.AttackProjectile);
+    Check(raw.UseAmmo == Terraria.ID.AmmoID.Bullet && raw.AmmoStatus == WeaponV2Mapper.AmmoEmpty);
+    Check(r.V2.AmmoStatus == WeaponV2Mapper.AmmoEmpty);
+    p.SelectedAmmo = new Item { type = Terraria.ID.ItemID.MusketBall, stack = 12, shoot = 14, damage = 7, shootSpeed = 4 };
+    r = source.Capture(out raw);
+    Check(raw.AmmoStatus == WeaponV2Mapper.AmmoAvailable && r.V2.AmmoStatus == WeaponV2Mapper.AmmoAvailable);
+    Check(r.Weapon.Valid && p.SelectedAmmo.stack == 12);
+    p.SelectedAmmo.type = 999; r = source.Capture(out raw);
+    Check(raw.AmmoStatus == WeaponV2Mapper.AmmoUnknown && r.V2.AmmoStatus == WeaponV2Mapper.AmmoUnknown);
+    Check(r.Diagnostics.AmmoStatus == "unsupported_ammo");
+    p.SelectedAmmo = null; r = source.Capture(out raw);
+    Check(raw.AmmoStatus == WeaponV2Mapper.AmmoEmpty && r.Diagnostics.AmmoStatus == "empty");
+});
+Test("v2 source read failure marks facts unavailable without changing v1 reason", () => {
+    Setup(); Configure(); var p = Main.player[0]; var item = p.HeldItem; p.HeldItem = null;
+    var source = new AimWeaponSource(); source.Load(system.Mod);
+    var r = source.Capture(out _);
+    Check(!r.Weapon.Valid && r.Weapon.InvalidReason == "weapon_read_failed:NullReferenceException");
+    Check(!r.V2.ReadOk && !r.V2.MeasurementValid);
+    Check(r.V2.MeasurementReasonCodes.SequenceEqual(new[] { "weapon_read_failed" }));
+    p.HeldItem = item;
+    r = source.Capture(out _);
+    Check(r.Weapon.Valid && r.V2.ReadOk && r.V2.MeasurementValid);
+});
+Test("v2 source signature mismatch stays measurable while v1 is invalid", () => {
+    Setup(); Configure(); var p = Main.player[0];
+    p.armor = new[] { new Item { type = 0, prefix = 0 } };
+    var source = new AimWeaponSource(); source.Load(system.Mod);
+    var r = source.Capture(out _);
+    Check(!r.Weapon.Valid && r.Weapon.InvalidReason == "equipment_signature_mismatch" && !r.ProfileMatches);
+    Check(r.V2.ReadOk && r.V2.MeasurementValid && !r.V2.ProfileMatches);
+    Check(r.V2.ProfileDifferences.Length == 1 && r.V2.ProfileDifferences[0].Field == "equipment_signature");
+    Check(r.V2.SupportStatus == WeaponV2Mapper.SupportPartial);
+    p.armor = Array.Empty<Item>(); r = source.Capture(out _);
+    Check(r.Weapon.Valid && r.V2.ProfileMatches && r.V2.SupportStatus == WeaponV2Mapper.SupportKnown);
+});
+Test("v2 source hybrid profile keeps v1 reason and reports hybrid unsupported", () => {
+    Setup(); var item = Main.player[0].HeldItem; item.type = Terraria.ID.ItemID.IceBlade;
+    item.noMelee = false; item.useStyle = 1; item.shoot = 123;
+    var source = new AimWeaponSource(); source.Load(system.Mod); source.Capture(out var raw);
+    var ice = profile with { WeaponType = item.type, AttackMode = "hybrid", EquipmentSignature = raw.EquipmentSignature };
+    system.Mod.ProfileJson = Encoding.UTF8.GetBytes("{\"ice_blade\":" + Encoding.UTF8.GetString(Json(ice)) + "}");
+    system.OnWorldLoad(); source.Load(system.Mod);
+    var r = source.Capture(out _);
+    Check(r.Weapon.InvalidReason == "unsupported_hybrid_adapter" && !r.ProfileMatches);
+    Check(r.V2.ReadOk && !r.V2.MeasurementValid && r.V2.MeasurementReasonCodes.Contains("weapon_hybrid_unsupported"));
+    Check(r.V2.AttackMode == WeaponV2Mapper.AttackHybrid && r.V2.Category == WeaponV2Mapper.CategorySwingMelee);
+});
+Test("v2 facts feed quality classifier weapon facts without downgrading read status", () => {
+    var player = PlayerObservationMapper.Map(new PlayerObservationInput(true, 0, 0, 100, 100, false, 1, 1, 100, 100));
+    var matched = new AimWeaponResult(new AimObservation(1, 0, true, ""), new WeaponObservation(0, 0, true, ""),
+        default, profile.ProfileId, true) { V2 = WeaponV2Mapper.Map(input, profile, true, "") };
+    var matchedQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player, AimWeapon: matched));
+    Check(matchedQuality.Groups[ObservationQualityGroups.Weapon].ReadStatus == ObservationReadStatus.Ok);
+    Check(matchedQuality.Groups[ObservationQualityGroups.Weapon].SupportStatus == ObservationSupportStatus.Known);
+    Check(matchedQuality.Weapon.ReadOk && matchedQuality.Weapon.MeasurementValid && matchedQuality.Weapon.ProfileMatches);
+    var changed = new AimWeaponResult(new AimObservation(1, 0, true, ""), new WeaponObservation(0, 0, false, "equipment_signature_mismatch"),
+        default, profile.ProfileId, false) { V2 = WeaponV2Mapper.Map(input with { EquipmentSignature = "changed" }, profile, true, "") };
+    var changedQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player, AimWeapon: changed));
+    Check(changedQuality.Groups[ObservationQualityGroups.Weapon].ReadStatus == ObservationReadStatus.Ok);
+    Check(changedQuality.Groups[ObservationQualityGroups.Weapon].SupportStatus == ObservationSupportStatus.Partial);
+    Check(changedQuality.Weapon.MeasurementValid && changedQuality.Weapon.ProfileDifferences.Count == 1);
+    // 质量组必须记录字段级 profile 差异（Clean 可能保留或截断冒号后的 field 后缀，只要求前缀匹配）。
+    Check(changedQuality.Groups[ObservationQualityGroups.Weapon].ReasonCodes.Any(code => code.StartsWith("weapon_profile_difference")));
+    var unavailableQuality = ObservationQualityClassifier.Classify(new PlayerObservationSample(1, 1, 0, player));
+    Check(unavailableQuality.Groups[ObservationQualityGroups.Weapon].ReadStatus == ObservationReadStatus.Error);
+    Check(!unavailableQuality.Weapon.ReadOk && !unavailableQuality.Weapon.MeasurementValid);
+});
+Test("v2 known attributes fill weapon values 4 to 6 with raw values", () => {
+    var attributes = new WeaponAttributes(true, 31f, 2.5f, 9f);
+    var facts = WeaponV2Mapper.Map(input with { Attributes = attributes }, profile, true, "");
+    Check(facts.ReadOk && facts.MeasurementValid);
+    Check(facts.ValueKnown[4] && facts.ValueKnown[5] && facts.ValueKnown[6]);
+    Check(facts.Values[4] == 31f && facts.Values[5] == 2.5f && facts.Values[6] == 9f);
+    Check(facts.Values.All(float.IsFinite));
+});
+Test("v2 unknown or invalid attributes keep masks zero without fabricated values", () => {
+    foreach (var attributes in new[] {
+        WeaponAttributes.Unavailable,
+        new WeaponAttributes(true, -1f, 2f, 8f),
+        new WeaponAttributes(true, 20f, float.NaN, 8f),
+        new WeaponAttributes(true, 20f, 2f, float.PositiveInfinity) }) {
+        var facts = WeaponV2Mapper.Map(input with { Attributes = attributes }, profile, true, "");
+        Check(facts.ReadOk && facts.MeasurementValid);
+        Check(!facts.ValueKnown[4] && !facts.ValueKnown[5] && !facts.ValueKnown[6]);
+        Check(facts.Values[4] == 0f && facts.Values[5] == 0f && facts.Values[6] == 0f);
+        Check(facts.Values.All(float.IsFinite));
+    }
+    // 空手即便传入“已知”属性也不得写入战斗属性（present=0 时没有武器）。
+    var empty = WeaponV2Mapper.Map(input with { Type = 0, Attributes = new WeaponAttributes(true, 20f, 2f, 8f) }, profile, true, "");
+    Check(!empty.Present && !empty.ValueKnown[4] && !empty.ValueKnown[5] && !empty.ValueKnown[6]);
+});
+Test("v2 signature-only difference with known attributes keeps measurement valid", () => {
+    var facts = WeaponV2Mapper.Map(input with { EquipmentSignature = "changed", Attributes = new WeaponAttributes(true, 40f, 3f, 12f) }, profile, true, "");
+    Check(facts.ReadOk && facts.MeasurementValid && !facts.ProfileMatches);
+    Check(facts.ProfileDifferences.Length == 1 && facts.ProfileDifferences[0].Field == "equipment_signature");
+    Check(facts.ValueKnown[4] && facts.Values[4] == 40f);
+    Check(facts.ValueKnown[5] && facts.Values[5] == 3f);
+    Check(facts.ValueKnown[6] && facts.Values[6] == 12f);
+});
+Test("v2 source reads item attributes into facts read-only", () => {
+    Setup(); Configure(); var p = Main.player[0];
+    p.HeldItem.damage = 31; p.HeldItem.knockBack = 2.5f; p.HeldItem.shootSpeed = 9f;
+    var source = new AimWeaponSource(); source.Load(system.Mod);
+    var r = source.Capture(out var raw);
+    Check(raw.Attributes.Known);
+    Check(raw.Attributes.Damage == 31f && raw.Attributes.Knockback == 2.5f && raw.Attributes.ShootSpeed == 9f);
+    Check(r.Weapon.Valid && r.V2.ReadOk && r.V2.MeasurementValid);
+    Check(r.V2.ValueKnown[4] && r.V2.Values[4] == 31f);
+    Check(r.V2.ValueKnown[5] && r.V2.Values[5] == 2.5f);
+    Check(r.V2.ValueKnown[6] && r.V2.Values[6] == 9f);
+    // 只读采集：不得改动游戏替身属性。
+    Check(p.HeldItem.damage == 31 && p.HeldItem.knockBack == 2.5f && p.HeldItem.shootSpeed == 9f);
+    // 非法读数不伪造；V1 诊断失败语义保持原样。
+    p.HeldItem.shootSpeed = float.NaN;
+    r = source.Capture(out raw);
+    Check(!raw.Attributes.Known);
+    Check(!r.V2.ValueKnown[4] && !r.V2.ValueKnown[5] && !r.V2.ValueKnown[6]);
+    Check(r.V2.Values[4] == 0f && r.V2.Values[5] == 0f && r.V2.Values[6] == 0f);
+    Check(r.Weapon.Valid && r.Diagnostics.AmmoStatus == "diagnostic_read_failed:InvalidOperationException");
+    // 非武器物品（合法 damage=-1）不产生战斗属性。
+    p.HeldItem = new Item { type = 8, damage = -1, knockBack = 0, shootSpeed = 0, shoot = 0, useStyle = 1 };
+    r = source.Capture(out raw);
+    Check(!raw.Attributes.Known && !r.V2.ValueKnown[4] && !r.V2.MeasurementValid);
+});
 Console.WriteLine($"Passed {passed} groups. Synthetic inputs/stubs, not game acceptance.");

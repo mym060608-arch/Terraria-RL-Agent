@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
@@ -17,8 +18,8 @@ public sealed class ProtocolException : Exception
 public static class BridgeProtocol
 {
     public const int MaxBody = 65536;
-    public const byte Version = 1, GetObservation = 1, Goodbye = 2,
-        Observation = 129, NoSnapshot = 130, GoodbyeAck = 131, Error = 255;
+    public const byte Version = 1, GetObservation = 1, Goodbye = 2, GetObservationV2 = 3,
+        Observation = 129, NoSnapshot = 130, GoodbyeAck = 131, ObservationV2 = 132, Error = 255;
 
     public static async Task<byte[]> ReadAsync(Stream stream, CancellationToken token)
     {
@@ -61,6 +62,8 @@ public static class BridgeProtocol
             dtype = "float32-be", dimension = snapshot.Dimension,
             fields = ObservationV1Assembler.Fields.Select(f => new { name = f.Name, offset = f.Offset, length = f.Length })
         });
+        // P03-T04：只在既有键之后追加两个扩展键，旧键名/类型/顺序不变；无质量事实时整段省略。
+        if (m.Quality != null) metadata = AppendQualityExtension(metadata, m.Quality);
         byte[] payload = new byte[4 + metadata.Length + snapshot.Dimension * 4];
         BinaryPrimitives.WriteUInt32BigEndian(payload, (uint)metadata.Length);
         metadata.CopyTo(payload, 4);
@@ -71,5 +74,92 @@ public static class BridgeProtocol
             BinaryPrimitives.WriteSingleBigEndian(payload.AsSpan(4 + metadata.Length + 4 * i), value);
         }
         return payload;
+    }
+
+    // P03-T04-B §6.2：4 字节大端 JSON 长度 + JSON UTF-8 + 3487 个 float32 大端。
+    public static byte[] EncodeV2Snapshot(ObservationV2Snapshot snapshot, string transportInstanceId)
+    {
+        if (snapshot == null) throw new ProtocolException("invalid_snapshot");
+        var m = snapshot.Metadata;
+        if (m == null || m.SchemaVersion != ObservationV2Assembler.SchemaVersion || snapshot.Dimension != ObservationV2Assembler.Dimension)
+            throw new ProtocolException("invalid_snapshot");
+        // V2 元数据必须携带 observation-quality-1，否则 Python 端无法判定可信度。
+        if (m.Quality == null) throw new ProtocolException("invalid_snapshot");
+        if (!float.IsFinite(m.PlayerCenterWorld.X) || !float.IsFinite(m.PlayerCenterWorld.Y))
+            throw new ProtocolException("invalid_snapshot");
+        var invalidReasons = snapshot.InvalidReasons;
+        if (invalidReasons == null || invalidReasons.Count != ObservationV2Assembler.Groups.Count)
+            throw new ProtocolException("invalid_snapshot");
+        var buffer = new ArrayBufferWriter<byte>(8192);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("transport_instance_id", transportInstanceId);
+            writer.WriteString("schema_version", m.SchemaVersion);
+            writer.WriteString("dtype", "float32-be");
+            writer.WriteNumber("dimension", snapshot.Dimension);
+            writer.WriteStartArray("fields");
+            foreach (var f in ObservationV2Assembler.Fields)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", f.Name);
+                writer.WriteNumber("offset", f.Offset);
+                writer.WriteNumber("length", f.Length);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteNumber("world_session_id", m.WorldSessionId);
+            writer.WriteNumber("sample_sequence", m.SampleSequence);
+            writer.WriteNumber("game_tick", m.GameTick);
+            writer.WriteStartArray("player_center_world");
+            writer.WriteNumberValue(m.PlayerCenterWorld.X);
+            writer.WriteNumberValue(m.PlayerCenterWorld.Y);
+            writer.WriteEndArray();
+            if (m.TargetIdentity == null) writer.WriteNull("target_identity");
+            else writer.WriteString("target_identity", m.TargetIdentity);
+            writer.WriteString("active_profile_id", m.ActiveProfileId ?? "");
+            writer.WriteBoolean("legacy_sample_usable", m.LegacySampleUsable);
+            writer.WriteBoolean("legacy_profile_matches", m.LegacyProfileMatches);
+            writer.WriteBoolean("legacy_capture_fault", m.LegacyCaptureFault);
+            writer.WriteStartArray("invalid_reasons");
+            foreach (var reason in invalidReasons) writer.WriteStringValue(reason ?? "");
+            writer.WriteEndArray();
+            ObservationQualityJson.WriteExtension(writer, m.Quality);
+            writer.WriteEndObject();
+        }
+        byte[] metadata = buffer.WrittenSpan.ToArray();
+        byte[] payload = new byte[4 + metadata.Length + snapshot.Dimension * 4];
+        BinaryPrimitives.WriteUInt32BigEndian(payload, (uint)metadata.Length);
+        metadata.CopyTo(payload, 4);
+        int offset = 4 + metadata.Length;
+        for (int i = 0; i < snapshot.Dimension; i++)
+        {
+            float value = snapshot[i];
+            if (!float.IsFinite(value)) throw new ProtocolException("invalid_snapshot");
+            BinaryPrimitives.WriteSingleBigEndian(payload.AsSpan(offset + 4 * i), value);
+        }
+        return payload;
+    }
+
+    // 把 {"quality_schema":...,"quality":{...}} 拆为键值对，拼到既有对象末尾。
+    private static byte[] AppendQualityExtension(byte[] json, ObservationQualityFacts quality)
+    {
+        var buffer = new ArrayBufferWriter<byte>(4096);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            ObservationQualityJson.WriteExtension(writer, quality);
+            writer.WriteEndObject();
+        }
+        var written = buffer.WrittenSpan;
+        if (written.Length < 2 || written[0] != (byte)'{' || written[^1] != (byte)'}')
+            throw new ProtocolException("invalid_quality_extension");
+        var extension = written[1..^1];
+        byte[] result = new byte[json.Length + 1 + extension.Length];
+        json.AsSpan(0, json.Length - 1).CopyTo(result);
+        result[json.Length - 1] = (byte)',';
+        extension.CopyTo(result.AsSpan(json.Length));
+        result[^1] = (byte)'}';
+        return result;
     }
 }

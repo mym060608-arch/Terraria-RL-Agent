@@ -13,6 +13,8 @@
 	<Compile Include="../../TerrariaRLBridge/Observation/AimWeaponObservation.cs" Link="AimWeaponObservation.cs" />
 	<Compile Include="../../TerrariaRLBridge/Observation/TargetObservation.cs" Link="TargetObservation.cs" />
     <Compile Include="../../TerrariaRLBridge/Observation/PlayerObservation.cs" Link="PlayerObservation.cs" />
+    <Compile Include="../../TerrariaRLBridge/Observation/BuffObservation.cs" Link="BuffObservation.cs" />
+    <Compile Include="../../TerrariaRLBridge/Observation/ObservationQuality.cs" Link="ObservationQuality.cs" />
     <Compile Include="../../TerrariaRLBridge/Observation/PlayerObservationStream.cs" Link="PlayerObservationStream.cs" />
   </ItemGroup>
 </Project>

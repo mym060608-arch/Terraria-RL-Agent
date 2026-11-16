@@ -17,9 +17,13 @@ public sealed class AimWeaponSource
 	private WeaponProfile profile;
 	private readonly Dictionary<string, WeaponProfile> profiles = new();
 	private string configReason = "profile_missing";
+	private string signatureMismatchPayload, signatureMismatchActual, signatureMismatchExpected;
+	private ulong? lastSignatureLogSequence;
 
 	public void Load(Mod mod)
 	{
+		lastSignatureLogSequence = null;
+		signatureMismatchPayload = null;
 		profile = null;
 		profiles.Clear();
 		try
@@ -50,13 +54,14 @@ public sealed class AimWeaponSource
 
 	public AimWeaponResult Capture(out AimWeaponInput input)
 	{
+		signatureMismatchPayload = null; // 不沿用上次失配的原始输入。
 		input = default;
 		profile = null;
 		try
 		{
-			if (Main.myPlayer < 0 || Main.myPlayer >= Main.player.Length) return AimWeaponMapper.Map(input, profile, configReason);
+			if (Main.myPlayer < 0 || Main.myPlayer >= Main.player.Length) return Attach(AimWeaponMapper.Map(input, profile, configReason), in input);
 			var p = Main.player[Main.myPlayer];
-			if (p == null || !p.active) return AimWeaponMapper.Map(input, profile, configReason);
+			if (p == null || !p.active) return Attach(AimWeaponMapper.Map(input, profile, configReason), in input);
 			var mouse = Main.MouseWorld;
 			bool available = Main.hasFocus && !Main.ingameOptionsWindow && !Main.inFancyUI &&
 				!Main.mapFullscreen && !Main.playerInventory && !Main.drawingPlayerChat &&
@@ -75,14 +80,26 @@ public sealed class AimWeaponSource
 				Type = item.type, Prefix = item.prefix, Animation = p.itemAnimation, Timer = p.itemTime,
 				UseTime = item.useTime, UseAnimation = item.useAnimation, UseStyle = item.useStyle,
 				Shoot = item.shoot, Channel = item.channel, NoMelee = item.noMelee,
-				EquipmentSignature = EquipmentSignature(p, item) };
+				EquipmentSignature = EquipmentSignature(p, item, out var signaturePayload) };
+			// V2 弹药状态来自既有只读 ChooseAmmo 查询；单独隔离异常，绝不影响 V1 理由。
+			int useAmmo = item.useAmmo;
+			int ammoStatus = identity is "musket" or "undertaker" ? ReadAmmoStatus(p, item, in input) : WeaponV2Mapper.AmmoNotRequired;
+			input = input with { UseAmmo = useAmmo, AmmoStatus = ammoStatus };
+			// 战斗属性只读采集：与 V1 理由/诊断完全隔离，非法或读取异常一律 Known=false。
+			input = input with { Attributes = ReadWeaponAttributes(item) };
 			string reason = configReason;
 			if (reason == "" && identity is "empty" or "unsupported") reason = "unsupported_weapon";
 			if (reason == "" && identity == "ice_blade" && profile != null) reason = "unsupported_hybrid_adapter";
 			if (reason == "" && identity is "musket" or "undertaker" &&
 				(item.useAmmo != AmmoID.Bullet || item.useStyle != ItemUseStyleID.Shoot || profile != null && profile.AttackMode != "projectile"))
 				reason = "gun_template_mismatch";
-			var result = AimWeaponMapper.Map(input, profile, reason);
+			var result = Attach(AimWeaponMapper.Map(input, profile, reason), in input);
+			if (result.Weapon.InvalidReason == "equipment_signature_mismatch")
+			{
+				signatureMismatchPayload = signaturePayload;
+				signatureMismatchActual = input.EquipmentSignature;
+				signatureMismatchExpected = profile.EquipmentSignature;
+			}
 			// 诊断读取失败独立报告，不能把默认值当作真实弹药或射弹数据。
 			try { return result with { Diagnostics = ReadDiagnostics(p, item, identity, input.AllowedState, result) with {
 				CalibrationStatus = profile == null ? "unconfigured" : profile.RangeShape == "none" ? "not_applicable" :
@@ -91,9 +108,48 @@ public sealed class AimWeaponSource
 		}
 		catch (Exception e)
 		{
-			return new(AimWeaponMapper.MapAim(input), new(0, 0, false, "weapon_read_failed:" + e.GetType().Name),
+			var failed = new AimWeaponResult(AimWeaponMapper.MapAim(input), new(0, 0, false, "weapon_read_failed:" + e.GetType().Name),
 				default, profile?.ProfileId ?? "", false);
+			return Attach(failed, in input, readOk: false);
 		}
+	}
+
+	// 只追加 V2 视图：任何 V2 映射失败都不得改变 V1 结果或理由字符串。
+	private AimWeaponResult Attach(AimWeaponResult result, in AimWeaponInput input, bool readOk = true)
+	{
+		WeaponV2Facts facts;
+		try { facts = WeaponV2Mapper.Map(in input, profile, configReason == "", configReason, readOk); }
+		catch { facts = WeaponV2Facts.Unavailable(new[] { "weapon_read_failed" }); }
+		return result with { V2 = facts };
+	}
+
+	// 只读读取 item 的战斗属性原始值；不调用攻速/伤害/使用物品或随机接口，异常与非法值不伪造。
+	private static WeaponAttributes ReadWeaponAttributes(Item item)
+	{
+		try
+		{
+			if (item == null || item.type == 0) return WeaponAttributes.Unavailable;
+			int damage = item.damage;
+			float knockback = item.knockBack;
+			float shootSpeed = item.shootSpeed;
+			if (damage < 0 || !float.IsFinite(knockback) || !float.IsFinite(shootSpeed))
+				return WeaponAttributes.Unavailable;
+			return new WeaponAttributes(true, damage, knockback, shootSpeed);
+		}
+		catch { return WeaponAttributes.Unavailable; }
+	}
+
+	// 只读查询当前弹药选择；异常一律视为未知，不影响 V1 武器有效性。
+	private static int ReadAmmoStatus(Player p, Item item, in AimWeaponInput input)
+	{
+		try
+		{
+			if (!input.AllowedState || p.dead || p.ghost) return WeaponV2Mapper.AmmoUnknown;
+			var ammo = p.ChooseAmmo(item);
+			if (ammo == null) return WeaponV2Mapper.AmmoEmpty;
+			return ammo.type == ItemID.MusketBall && ammo.stack > 0 ? WeaponV2Mapper.AmmoAvailable : WeaponV2Mapper.AmmoUnknown;
+		}
+		catch { return WeaponV2Mapper.AmmoUnknown; }
 	}
 
 	private static WeaponDiagnostics ReadDiagnostics(Player p, Item item, string identity, bool allowed, AimWeaponResult result)
@@ -140,7 +196,33 @@ public sealed class AimWeaponSource
 
 	private static bool IsSupportedWeapon(string identity) => identity is "ice_blade" or "musket" or "undertaker";
 
-	private static string EquipmentSignature(Player p, Item item)
+	// 仅消费本次实际哈希原文；不再次读取 Player/Item，不参与任何有效性判定。
+	internal string SignatureMismatchLog(ulong session, ulong sequence, uint tick)
+	{
+		if (signatureMismatchPayload == null ||
+			lastSignatureLogSequence is ulong last && sequence >= last && sequence - last < 300) return null;
+		lastSignatureLogSequence = sequence;
+		try
+		{
+			var parts = signatureMismatchPayload.Split('|');
+			// 去掉结尾分号，保留每个空装备槽的 0:0 和 Buff 槽的 0；数组索引即槽号。
+			static string[] Slots(string part) => part.Length == 0 ? Array.Empty<string>() : part[..^1].Split(';');
+			return "[P03-T04-SIGNATURE] " + JsonSerializer.Serialize(new {
+				session, sequence, tick, profile_id = profile.ProfileId,
+				expected = signatureMismatchExpected, actual = signatureMismatchActual,
+				hash_input_utf8 = signatureMismatchPayload,
+				version = parts[0], width = parts[1], height = parts[2], item_scale = parts[3], attack_speed = parts[4],
+				armor_type_prefix_by_slot = Slots(parts[5]), misc_equips_type_prefix_by_slot = Slots(parts[6]),
+				buff_type_by_slot = Slots(parts[7]) });
+		}
+		catch (Exception e)
+		{
+			// 诊断失败不得改变哈希、观测结果或 sample_usable。
+			return "[P03-T04-SIGNATURE] diagnostic_format_failed:" + e.GetType().Name;
+		}
+	}
+
+	private static string EquipmentSignature(Player p, Item item, out string payload)
 	{
 		// 保守的精确状态签名：Buff 剩余时间和弹药数量不属于配装，Buff 种类属于。
 		// 仅读取 GetAttackSpeed 返回的修正值，不调用攻击、伤害或使用物品接口。
@@ -153,6 +235,7 @@ public sealed class AimWeaponSource
 		foreach (var equipment in p.miscEquips) data.Append(equipment.type).Append(':').Append(equipment.prefix).Append(';');
 		data.Append('|');
 		foreach (int buff in p.buffType) data.Append(buff.ToString(CultureInfo.InvariantCulture)).Append(';');
-		return "equipment-v1:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data.ToString())));
+		payload = data.ToString();
+		return "equipment-v1:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 	}
 }

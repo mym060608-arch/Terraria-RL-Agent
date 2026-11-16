@@ -198,6 +198,43 @@ Test("liquid and geometry failures remain independent and zero amount ignored", 
     t.LiquidAmount=0; Put(7,8,t); Check(source.Capture().UnknownCells.Single().Reason=="unsupported_tile");
     t.IsActuated=true; Put(7,8,t); Check(source.Capture().UnknownCells.Count==0 && source.Capture().Valid);
 });
+Test("cell status always 17x17 known grid", () => {
+    var r=source.Capture(); var s=r.CellStatus;
+    Check(r.Valid && s!=null && s.GetLength(0)==17 && s.GetLength(1)==17);
+    for(int row=0;row<17;row++) for(int col=0;col<17;col++) Check(s[row,col]==TerrainCellStatus.Known);
+    Check(s.Cast<TerrainCellStatus>().Count(v=>v==TerrainCellStatus.Unknown)==0);
+});
+Test("cell status separates unknown and error and keeps known neighbours", () => {
+    Put(7,8,Brick(999));                                 // 几何未核验 -> Unknown
+    Put(7,7,new Tile { LiquidType=4, LiquidAmount=9 });  // 几何可信、液体非法 -> Error
+    var r=source.Capture();
+    Check(!r.Valid && r.InvalidReason=="terrain_cell_unknown");
+    Check(r.Fields.terrain_known[7,9] && !r.Fields.terrain_known[7,8] && !r.Fields.terrain_known[7,7]);
+    Check(r.CellStatus[7,8]==TerrainCellStatus.Unknown);
+    Check(r.CellStatus[7,7]==TerrainCellStatus.Error);
+    Check(r.CellStatus[7,9]==TerrainCellStatus.Known);
+    Check(r.CellStatus.Cast<TerrainCellStatus>().Count(v=>v==TerrainCellStatus.Unknown)==1);
+    Check(r.CellStatus.Cast<TerrainCellStatus>().Count(v=>v==TerrainCellStatus.Error)==1);
+    Check(r.UnknownCells.Count==2);
+});
+Test("cell status out of bounds unknown and read exception error", () => {
+    P().Center=new(1,808);
+    var b=source.Capture();
+    Check(b.Valid && b.CellStatus[6,7]==TerrainCellStatus.Unknown && b.CellStatus[6,8]==TerrainCellStatus.Known);
+    Reset();
+    Main.tile.ThrowAt=(50,51);
+    var r=source.Capture();
+    Check(!r.Valid && r.InvalidReason.Contains("read_failed"));
+    Check(r.CellStatus[7,8]==TerrainCellStatus.Error && r.CellStatus[7,7]==TerrainCellStatus.Known);
+});
+Test("invalid terrain group keeps all cells unknown and never null", () => {
+    Main.player=Array.Empty<Player>();
+    var r=source.Capture();
+    Check(!r.Valid && r.InvalidReason=="terrain_player_missing" && r.CellStatus!=null);
+    for(int row=0;row<17;row++) for(int col=0;col<17;col++) Check(r.CellStatus[row,col]==TerrainCellStatus.Unknown);
+    var m=TerrainObservationMapper.Capture(false,0,0,0,source);
+    Check(!m.Valid && m.CellStatus[0,0]==TerrainCellStatus.Unknown);
+});
 Console.WriteLine($"{passed}/{passed} terrain tests passed");
 
 // 同一已读取分类，剥离纯调试数据；验证八字段不受诊断影响。

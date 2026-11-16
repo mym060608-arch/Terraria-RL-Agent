@@ -21,7 +21,7 @@ public sealed class BridgeSystem : ModSystem
         try { candidate.Start(); server = candidate; }
         catch { candidate.Dispose(); throw; }
     }
-    public void StopServer() { Actions.Disable("service_stopped"); Release(); server?.Dispose(); server = null; mailbox.Publish(null); }
+    public void StopServer() { Actions.Disable("service_stopped"); Release(); server?.Dispose(); server = null; mailbox.Publish((SnapshotBundle)null); }
     // 此钩子在主线程执行，包括暂停时的输入更新；不触发重新采集。
     public override void PostUpdateInput()
     {
@@ -33,10 +33,17 @@ public sealed class BridgeSystem : ModSystem
             if (!Actions.Enabled || !control.CanRemoteControl()) control.ReleaseRemote();
         }
         else Actions.Disable("no_player");
-        if (Running) mailbox.Publish(ModContent.GetInstance<PlayerObservationSystem>().LatestV1);
+        if (Running)
+        {
+            // V1/V2 来自同一 Tick 的同一原始采样，作为不可变 bundle 一次发布；为 null 时一并清空。
+            var observation = ModContent.GetInstance<PlayerObservationSystem>();
+            var v1 = observation.LatestV1;
+            var v2 = observation.LatestV2;
+            mailbox.Publish(v1 == null && v2 == null ? (SnapshotBundle)null : new SnapshotBundle(v1, v2));
+        }
     }
     private void Release() { if (!Main.gameMenu && Main.LocalPlayer != null) Main.LocalPlayer.GetModPlayer<RLControlPlayer>().ReleaseRemote(); }
-    private void ResetWorld() { Actions.NewWorld(); Release(); mailbox.Publish(null); }
+    private void ResetWorld() { Actions.NewWorld(); Release(); mailbox.Publish((SnapshotBundle)null); }
     public override void OnWorldLoad() => ResetWorld();
     public override void OnWorldUnload() => ResetWorld();
     public override void ClearWorld() => ResetWorld();

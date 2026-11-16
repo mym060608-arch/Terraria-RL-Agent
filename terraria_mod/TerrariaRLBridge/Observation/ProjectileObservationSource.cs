@@ -32,59 +32,79 @@ internal sealed class ProjectileObservationSource
 		return "";
 	}
 
+	// P03-T04：单次扫描同时产出 V1 视图与 V2 容错事实。
+	// V1 仍按原规则在首个不支持/异常处返回首因；V2 遇到不支持的敌对实体会继续扫描并保留已支持白名单槽位。
 	public ProjectileObservationResult Capture(in PlayerObservationInput player)
 	{
 		int index = -1;
+		string v1Reason = "";
+		int unsupportedCount = 0;
+		void Fail(string reason) { if (v1Reason.Length == 0) v1Reason = reason; }
+
 		try
 		{
-			if (!player.Present) return new("player_missing_or_inactive");
+			if (!player.Present) return Unreadable("player_missing_or_inactive");
 			if (!float.IsFinite(player.CenterX) || !float.IsFinite(player.CenterY) ||
 				!float.IsFinite(player.VelocityX) || !float.IsFinite(player.VelocityY))
-				return new("player_non_finite");
+				return Unreadable("player_non_finite");
 			if (player.CenterX < 0 || player.CenterY < 0 || player.CenterX >= 16d * Main.maxTilesX ||
-				player.CenterY >= 16d * Main.maxTilesY) return new("invalid_player_coordinates");
+				player.CenterY >= 16d * Main.maxTilesY) return Unreadable("invalid_player_coordinates");
 
 			var projectiles = Main.projectile;
 			int limit = Main.maxProjectiles;
 			if (projectiles == null || limit < 0 || limit > projectiles.Length)
-				return new("invalid_scan_bounds");
+				return Unreadable("invalid_scan_bounds");
 
 			Span<HazardSlot> nearest = stackalloc HazardSlot[8];
 			int kept = 0, ice = 0, slime = 0;
+			bool readOk = true;
 			for (index = 0; index < limit; index++)
 			{
 				var p = projectiles[index];
-				if (p == null) return new($"projectile_missing:slot={index}");
+				if (p == null) { Fail($"projectile_missing:slot={index}"); readOk = false; break; }
 				if (!p.active || !p.hostile) continue;
 
 				int type = p.type, identity = p.identity, owner = p.owner;
 				if (type is not (ProjectileID.IceSpike or ProjectileID.SpikedSlimeSpike) ||
 					p.aiStyle != ProjAIStyleID.Arrow || ProjectileID.Sets.IsAWhip[type] ||
 					p.ModProjectile != null)
-					return new($"unsupported_damage_shape:type={type},slot={index}");
+				{
+					// V2 不中断：记为不支持类型覆盖，继续收集已支持的白名单槽位。
+					Fail($"unsupported_damage_shape:type={type},slot={index}");
+					unsupportedCount++;
+					continue;
+				}
 				string hookReason = UnsupportedHook(p);
-				if (hookReason.Length != 0) return new($"{hookReason},type={type},slot={index}");
+				if (hookReason.Length != 0)
+				{
+					Fail($"{hookReason},type={type},slot={index}");
+					unsupportedCount++;
+					continue;
+				}
 				if (p.extraUpdates != 0)
-					return new($"unsupported_velocity_unit:type={type},extraUpdates={p.extraUpdates}");
+				{
+					Fail($"unsupported_velocity_unit:type={type},extraUpdates={p.extraUpdates}");
+					unsupportedCount++;
+					continue;
+				}
 				var position = p.position;
 				var velocity = p.velocity;
 				if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) ||
 					(double)position.X < int.MinValue || (double)position.X > int.MaxValue ||
 					(double)position.Y < int.MinValue || (double)position.Y > int.MaxValue)
-					return new($"invalid_projectile_position:slot={index}");
+				{ Fail($"invalid_projectile_position:slot={index}"); readOk = false; break; }
 				var box = p.Hitbox;
-				if (box.Width <= 0 || box.Height <= 0) return new($"invalid_aabb:slot={index}");
+				if (box.Width <= 0 || box.Height <= 0) { Fail($"invalid_aabb:slot={index}"); readOk = false; break; }
 				double halfWidth = box.Width * 0.5, halfHeight = box.Height * 0.5;
 				double cx = box.X + halfWidth, cy = box.Y + halfHeight;
 				double dx = cx - player.CenterX, dy = cy - player.CenterY;
 				float dvx = velocity.X - player.VelocityX, dvy = velocity.Y - player.VelocityY;
-				if (!float.IsFinite(dvx) || !float.IsFinite(dvy))
-					return new($"invalid_projectile_velocity:slot={index}");
+				if (!float.IsFinite(dvx) || !float.IsFinite(dvy)) { Fail($"invalid_projectile_velocity:slot={index}"); readOk = false; break; }
 
 				bool friendly = p.friendly;
 				if (Main.projectile != projectiles || projectiles[index] != p || !p.active || !p.hostile ||
 					p.whoAmI != index || identity < 0 || p.identity != identity || p.type != type || p.owner != owner)
-					return new($"projectile_identity_changed:slot={index}");
+				{ Fail($"projectile_identity_changed:slot={index}"); readOk = false; break; }
 
 				double x = Math.Max(Math.Abs(dx) - halfWidth, 0);
 				double y = Math.Max(Math.Abs(dy) - halfHeight, 0);
@@ -102,11 +122,16 @@ internal sealed class ProjectileObservationSource
 				nearest[at] = new(type, index, friendly, squared, cx, cy, (float)dx, (float)dy, dvx, dvy,
 					(float)halfWidth, (float)halfHeight, velocity.X, velocity.Y);
 			}
-			return new(nearest[..kept], ice, slime);
+			var v2 = new ProjectileObservationV2(nearest[..kept], unsupportedCount, readOk, ice + slime > 8);
+			if (v1Reason.Length != 0) return new(v1Reason, v2);
+			return new(nearest[..kept], ice, slime, v2);
 		}
 		catch (Exception e)
 		{
-			return new($"projectile_read_failed:{e.GetType().Name},slot={index}");
+			Fail($"projectile_read_failed:{e.GetType().Name},slot={index}");
+			return new(v1Reason, ProjectileObservationV2.Unreadable(unsupportedCount));
 		}
+
+		ProjectileObservationResult Unreadable(string reason) => new(reason, ProjectileObservationV2.Unreadable());
 	}
 }

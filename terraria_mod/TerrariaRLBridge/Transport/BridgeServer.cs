@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using TerrariaRLBridge.Observation;
 
 namespace TerrariaRLBridge.Transport;
 
@@ -36,7 +37,8 @@ public sealed class BridgeServer : IDisposable
     }
     public void Dispose()
     {
-        actions.Disable("service_stopped"); stopping.Cancel(); listener.Stop(); mailbox.Publish(null);
+        // 显式转型：Publish(ObservationV1Snapshot) 与 Publish(SnapshotBundle) 两个重载下裸 null 会歧义。
+        actions.Disable("service_stopped"); stopping.Cancel(); listener.Stop(); mailbox.Publish((ObservationV1Snapshot)null);
         // 不在游戏线程等待网络任务退出。
     }
     private async Task RunAsync()
@@ -90,6 +92,14 @@ public sealed class BridgeServer : IDisposable
                     response = snapshot == null
                         ? BridgeProtocol.Frame(BridgeProtocol.NoSnapshot, id, Array.Empty<byte>())
                         : BridgeProtocol.Frame(BridgeProtocol.Observation, id, BridgeProtocol.EncodeSnapshot(snapshot, instanceId));
+                }
+                else if (type == BridgeProtocol.GetObservationV2)
+                {
+                    // 与 V1 共用同一 bundle 时间戳；无快照（或无 V2）时仍用 NoSnapshot，不伪造空向量。
+                    var snapshot = mailbox.ReadV2();
+                    response = snapshot == null
+                        ? BridgeProtocol.Frame(BridgeProtocol.NoSnapshot, id, Array.Empty<byte>())
+                        : BridgeProtocol.Frame(BridgeProtocol.ObservationV2, id, BridgeProtocol.EncodeV2Snapshot(snapshot, instanceId));
                 }
                 else throw new ProtocolException("unsupported_type");
                 await stream.WriteAsync(response, deadline.Token);

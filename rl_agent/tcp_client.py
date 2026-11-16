@@ -1,4 +1,11 @@
-"""仅标准库的本机只读客户端：python -m rl_agent.tcp_client。"""
+"""仅标准库的本机只读客户端：python -m rl_agent.tcp_client。
+
+协议版本：
+- V1 快照（帧版本 1，请求 1，响应 129/130）保持原有键与向量不变；
+  新增的 `quality_schema`/`quality` 为**可选追加键**，无扩展时 Observation.quality is None。
+- V2 快照（帧版本 1，请求 3，响应 132 / 无快照 130）走独立 schema
+  `observation-v2-1`，向量维度 3487，质量扩展必需。
+"""
 from __future__ import annotations
 
 import json
@@ -10,8 +17,35 @@ import time
 from dataclasses import dataclass
 
 from .observation_layout import DIMENSION, FIELDS, SCHEMA
+from .observation_quality import QualityError, QualityFacts, decode_quality, parse_quality
+from .observation_v2_layout import (
+    BINARY_MASK_RANGES as V2_BINARY_MASK_RANGES,
+    DIMENSION as V2_DIMENSION,
+    DTYPE as V2_DTYPE,
+    FIELDS as V2_FIELDS,
+    GROUPS as V2_GROUPS,
+    QUALITY_SCHEMA,
+    SCHEMA as V2_SCHEMA,
+    WEAPON_AMMO,
+    WEAPON_CATEGORY,
+    WEAPON_MODE,
+    field_range,
+    quality_flag_index,
+)
 
 MAX_BODY = 65536
+GET_OBSERVATION_V2 = 3
+OBSERVATION_V2 = 132
+NO_SNAPSHOT = 130
+
+_V2_METADATA_KEYS = frozenset((
+    "transport_instance_id", "schema_version", "dtype", "dimension", "fields",
+    "world_session_id", "sample_sequence", "game_tick", "player_center_world",
+    "target_identity", "active_profile_id", "legacy_sample_usable", "legacy_profile_matches",
+    "legacy_capture_fault", "invalid_reasons", "quality_schema", "quality",
+))
+_READ_FLAG = {"ok": "read_ok", "missing": "read_missing", "error": "read_error"}
+_SUPPORT_FLAG = {"known": "support_known", "partial": "support_partial", "unknown": "support_unknown"}
 
 
 class ProtocolError(Exception):
@@ -57,28 +91,51 @@ def receive(sock: socket.socket, deadline: float, expected_version: int = 1) -> 
     return kind, request_id, body[6:]
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ProtocolError("duplicate_json_key")
+        result[key] = value
+    return result
+
+
+def _decode_json(raw: bytes):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ProtocolError("non_finite_json")))
+
+
+def _parse_quality(metadata: dict) -> QualityFacts | None:
+    try:
+        return parse_quality(metadata)
+    except QualityError as exc:
+        raise ProtocolError(exc.code) from exc
+
+
 @dataclass(frozen=True)
 class Observation:
     metadata: dict
     values: tuple[float, ...]
     sequence_state: str
+    quality: QualityFacts | None = None
 
 
-def decode_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...]]:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ProtocolError("duplicate_json_key")
-            result[key] = value
-        return result
+@dataclass(frozen=True)
+class ObservationV2:
+    """observation-v2-1 快照；quality 必需且已严格解析。"""
 
+    metadata: dict
+    values: tuple[float, ...]
+    quality: QualityFacts
+    sequence_state: str = "first"
+
+
+def _decode_v1_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...], QualityFacts | None]:
     try:
         length, = struct.unpack("!I", payload[:4])
         if len(payload) != 4 + length + 4 * DIMENSION:
             raise ProtocolError("invalid_snapshot_length")
-        m = json.loads(payload[4:4+length].decode("utf-8"), object_pairs_hook=unique,
-                       parse_constant=lambda _: (_ for _ in ()).throw(ProtocolError("non_finite_json")))
+        m = _decode_json(payload[4:4+length])
         if not isinstance(m, dict) or m.get("schema_version") != SCHEMA or m.get("dtype") != "float32-be":
             raise ProtocolError("incompatible_schema_or_dtype")
         if "target_identity" not in m:
@@ -106,6 +163,7 @@ def decode_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...]]:
         reasons = m.get("invalid_reasons")
         if not isinstance(reasons, list) or len(reasons) != 9 or any(not isinstance(x, str) for x in reasons):
             raise ProtocolError("invalid_reasons")
+        quality = _parse_quality(m)
         values = struct.unpack(f"!{DIMENSION}f", payload[4+length:])
         if not all(map(math.isfinite, values)):
             raise ProtocolError("non_finite_vector")
@@ -113,7 +171,116 @@ def decode_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...]]:
             raise ProtocolError("invalid_validity")
         if m["sample_usable"] and (not all(values[2746:]) or not m["profile_matches"] or not m["world_session_id"] or not m["sample_sequence"]):
             raise ProtocolError("inconsistent_usable")
-        return m, values
+        return m, values, quality
+    except (ValueError, TypeError, KeyError, struct.error, OverflowError, RecursionError) as exc:
+        raise ProtocolError("malformed_snapshot") from exc
+
+
+def decode_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...]]:
+    """V1 快照解码（兼容旧返回签名）；质量扩展存在时同样严格校验。"""
+    metadata, values, _quality = _decode_v1_snapshot(payload)
+    return metadata, values
+
+
+def _validate_v2_metadata(m: dict) -> QualityFacts:
+    if not isinstance(m, dict) or frozenset(m.keys()) != _V2_METADATA_KEYS:
+        raise ProtocolError("invalid_v2_metadata_keys")
+    if m.get("schema_version") != V2_SCHEMA or m.get("dtype") != V2_DTYPE:
+        raise ProtocolError("incompatible_schema_or_dtype")
+    if type(m.get("dimension")) is not int or m["dimension"] != V2_DIMENSION:
+        raise ProtocolError("invalid_dimension")
+    expected = [dict(name=n, offset=o, length=l) for n, o, l in V2_FIELDS]
+    if m.get("fields") != expected:
+        raise ProtocolError("invalid_field_order")
+    if not isinstance(m.get("transport_instance_id"), str) or not re.fullmatch(r"[0-9a-f]{32}", m["transport_instance_id"]):
+        raise ProtocolError("invalid_transport_instance")
+    for key, maximum in (("world_session_id", 2**64-1), ("sample_sequence", 2**64-1), ("game_tick", 2**32-1)):
+        if type(m.get(key)) is not int or not 0 <= m[key] <= maximum:
+            raise ProtocolError("invalid_metadata_integer")
+    for key in ("legacy_sample_usable", "legacy_profile_matches", "legacy_capture_fault"):
+        if type(m.get(key)) is not bool:
+            raise ProtocolError("invalid_metadata_boolean")
+    center = m.get("player_center_world")
+    if (not isinstance(center, list) or len(center) != 2
+            or any(type(x) not in (int, float) or not math.isfinite(x) for x in center)):
+        raise ProtocolError("invalid_center")
+    if m.get("target_identity") is not None and not isinstance(m["target_identity"], str):
+        raise ProtocolError("invalid_identity")
+    if not isinstance(m.get("active_profile_id"), str):
+        raise ProtocolError("invalid_identity")
+    reasons = m.get("invalid_reasons")
+    if not isinstance(reasons, list) or len(reasons) != 10 or any(not isinstance(x, str) for x in reasons):
+        raise ProtocolError("invalid_reasons")
+    schema = m.get("quality_schema")
+    if schema != QUALITY_SCHEMA:
+        raise ProtocolError("unsupported_quality_schema")
+    try:
+        return decode_quality(m.get("quality"))
+    except QualityError as exc:
+        raise ProtocolError(exc.code) from exc
+
+
+def _exclusive(values: tuple[float, ...], first: str, second: str) -> None:
+    first_offset, length = field_range(first)
+    second_offset, _ = field_range(second)
+    for index in range(length):
+        if values[first_offset + index] == 1.0 and values[second_offset + index] == 1.0:
+            raise ProtocolError("invalid_mask_exclusivity")
+
+
+def _one_hot(values: tuple[float, ...], name: str, sizes: tuple[int, ...]) -> None:
+    """字段由多个 one-hot 段组成（如 weapon_onehot = 6 类 + 5 模式），每段恰好一个 1。"""
+    offset, length = field_range(name)
+    if length != sum(sizes):
+        raise ProtocolError("invalid_field_order")
+    cursor = offset
+    for size in sizes:
+        if sum(values[cursor:cursor + size]) != 1.0:
+            raise ProtocolError("invalid_one_hot")
+        cursor += size
+
+
+def _validate_v2_flags(values: tuple[float, ...], quality: QualityFacts) -> None:
+    for group in V2_GROUPS:
+        read_flags = [values[quality_flag_index(group, flag)]
+                      for flag in ("read_ok", "read_missing", "read_error")]
+        support_flags = [values[quality_flag_index(group, flag)]
+                         for flag in ("support_known", "support_partial", "support_unknown")]
+        if sum(read_flags) != 1.0 or sum(support_flags) != 1.0:
+            raise ProtocolError("invalid_quality_flags")
+        facts = quality.group(group)
+        if values[quality_flag_index(group, _READ_FLAG[facts.read_status])] != 1.0:
+            raise ProtocolError("inconsistent_quality_flags")
+        if values[quality_flag_index(group, _SUPPORT_FLAG[facts.support_status])] != 1.0:
+            raise ProtocolError("inconsistent_quality_flags")
+        if values[quality_flag_index(group, "present")] != (1.0 if facts.present else 0.0):
+            raise ProtocolError("inconsistent_quality_flags")
+
+
+def _validate_v2_vector(values: tuple[float, ...], quality: QualityFacts) -> None:
+    for _name, offset, length in V2_BINARY_MASK_RANGES:
+        if any(x not in (0.0, 1.0) for x in values[offset:offset + length]):
+            raise ProtocolError("invalid_mask")
+    _exclusive(values, "terrain_geometry_known", "terrain_geometry_error")
+    _exclusive(values, "environment_hazard_known", "environment_hazard_error")
+    _one_hot(values, "weapon_onehot", (len(WEAPON_CATEGORY), len(WEAPON_MODE)))
+    _one_hot(values, "weapon_ammo", (len(WEAPON_AMMO),))
+    _validate_v2_flags(values, quality)
+
+
+def decode_v2_snapshot(payload: bytes) -> tuple[dict, tuple[float, ...], QualityFacts]:
+    """V2 快照解码：4 字节大端 JSON 长度 + JSON + 3487 个 float32 大端。"""
+    try:
+        length, = struct.unpack("!I", payload[:4])
+        if len(payload) != 4 + length + 4 * V2_DIMENSION:
+            raise ProtocolError("invalid_snapshot_length")
+        m = _decode_json(payload[4:4+length])
+        quality = _validate_v2_metadata(m)
+        values = struct.unpack(f"!{V2_DIMENSION}f", payload[4+length:])
+        if not all(map(math.isfinite, values)):
+            raise ProtocolError("non_finite_vector")
+        _validate_v2_vector(values, quality)
+        return m, values, quality
     except (ValueError, TypeError, KeyError, struct.error, OverflowError, RecursionError) as exc:
         raise ProtocolError("malformed_snapshot") from exc
 
@@ -166,6 +333,15 @@ class BridgeClient:
             self.close()
             raise
 
+    def _update_sequence(self, metadata: dict) -> str:
+        current = metadata["transport_instance_id"], metadata["world_session_id"], metadata["sample_sequence"]
+        previous = self.last_sample
+        state = "first" if previous is None else "new_server" if current[0] != previous[0] else "new_session" if current[1] != previous[1] else "duplicate" if current[2] == previous[2] else "advanced"
+        if previous and current[:2] == previous[:2] and current[2] < previous[2]:
+            raise ProtocolError("sequence_regression")
+        self.last_sample = current
+        return state
+
     def action_status(self) -> dict:
         return self._action_request(10)
 
@@ -195,18 +371,28 @@ class BridgeClient:
     def observation(self) -> Observation | None:
         kind, payload = self._request(1)
         try:
-            if kind == 130 and not payload:
+            if kind == NO_SNAPSHOT and not payload:
                 return None
             if kind != 129:
                 raise ProtocolError("unexpected_response")
-            metadata, values = decode_snapshot(payload)
-            current = metadata["transport_instance_id"], metadata["world_session_id"], metadata["sample_sequence"]
-            previous = self.last_sample
-            state = "first" if previous is None else "new_server" if current[0] != previous[0] else "new_session" if current[1] != previous[1] else "duplicate" if current[2] == previous[2] else "advanced"
-            if previous and current[:2] == previous[:2] and current[2] < previous[2]:
-                raise ProtocolError("sequence_regression")
-            self.last_sample = current
-            return Observation(metadata, values, state)
+            metadata, values, quality = _decode_v1_snapshot(payload)
+            state = self._update_sequence(metadata)
+            return Observation(metadata, values, state, quality)
+        except ProtocolError:
+            self.close()
+            raise
+
+    def observation_v2(self) -> ObservationV2 | None:
+        """请求 observation-v2-1 快照；服务端无快照时返回 None（既有 130 空响应）。"""
+        kind, payload = self._request(GET_OBSERVATION_V2)
+        try:
+            if kind == NO_SNAPSHOT and not payload:
+                return None
+            if kind != OBSERVATION_V2:
+                raise ProtocolError("unexpected_response")
+            metadata, values, quality = decode_v2_snapshot(payload)
+            state = self._update_sequence(metadata)
+            return ObservationV2(metadata, values, quality, state)
         except ProtocolError:
             self.close()
             raise
