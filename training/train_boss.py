@@ -17,6 +17,7 @@ class Episodes(BaseCallback):
         self.writer = csv.writer(self.file)
         self.writer.writerow(["round", "result", "survival_seconds", "boss_damage", "reward"])
         self.reward = 0
+        self.last_reward = 0
 
     def _on_step(self):
         self.reward += float(self.locals["rewards"][0])
@@ -25,6 +26,7 @@ class Episodes(BaseCallback):
             row = [info["round"], info["result"], info["ticks"] / 60, info["damage"], self.reward]
             self.writer.writerow(row)
             self.file.flush()
+            self.last_reward = self.reward
             print("Boss episode:", row, flush=True)
             self.reward = 0
         return True

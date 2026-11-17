@@ -2,4 +2,5 @@ Keybinds: {
 	AutoLeft.DisplayName: Auto Move Left
 	AutoRight.DisplayName: Auto Move Right
 	StopAutoMove.DisplayName: Stop Automatic Movement
+	TrainingPanel.DisplayName: Open Training Panel
 }

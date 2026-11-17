@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import threading
 import time
+import json
+import logging
 import gymnasium as gym
 import numpy as np
-from .tcp_client import BridgeClient
+from .tcp_client import BridgeClient, ConnectionError as BridgeConnectionError
 
 
 class BossEnv(gym.Env):
-    def __init__(self, port: int = 7778, action_ticks: int = 12, ready_timeout: float = 120):
+    def __init__(self, port: int = 7778, action_ticks: int = 12, ready_timeout: float = 120, cancel=None,
+                 stall_timeout: float = 30, on_wait=None):
         if not 4 <= action_ticks <= 30:
             raise ValueError("action_ticks must be 4..30")
         self.client = BridgeClient(port, 2)
@@ -26,6 +29,10 @@ class BossEnv(gym.Env):
         self._stop = threading.Event()
         self._thread = None
         self._error = None
+        self.cancel = cancel
+        self.stall_timeout = stall_timeout
+        self.on_wait = on_wait
+        self.waiting = False
         # PPO 参数更新期间也保活；单连接的请求和响应必须串行。
         self._lock = threading.RLock()
         request = self.client._request
@@ -47,15 +54,50 @@ class BossEnv(gym.Env):
         self._thread.start()
 
     def _read(self):
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError("training stopped by service")
         if self._error:
-            raise RuntimeError("bridge heartbeat failed") from self._error
-        status = self.client.action_status()
+            raise RuntimeError("action_channel_disconnected: " + str(self._error)) from self._error
+        try:
+            status = self.client.action_status()
+            arena = self.client.arena_status()["arena"]
+        except BridgeConnectionError as exc:
+            raise RuntimeError("action_channel_disconnected: " + str(exc)) from exc
         if self.identity and self.client._identity(status) != self.identity:
             raise RuntimeError("bridge/world changed")
-        arena = self.client.arena_status()["arena"]
         if self.session and arena.get("session_id") != self.session:
             raise RuntimeError("arena session changed")
         return status, arena
+
+    def _interrupted(self, status, arena):
+        if not status['enabled'] or arena['phase'] == 'stopped':
+            raise RuntimeError("authorization_revoked: " + json.dumps(dict(
+                disable_reason=status.get('disable_reason'), action_reason=status.get('reason'),
+                arena_result=arena.get('result'), round=arena.get('round')), ensure_ascii=False))
+
+    def _wait(self, deadline, status, arena):
+        details = dict(action=status, phase=arena['phase'], round=arena.get('round'), ticks=arena.get('ticks'))
+        if not self.waiting:
+            logging.warning("game_update_wait %s", json.dumps(details))
+            self.waiting = True
+        if self.on_wait:
+            self.on_wait(details)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("game_update_timeout: " + json.dumps(details))
+        time.sleep(.01)
+
+    def _ready(self, deadline):
+        while True:
+            status, arena = self._read()
+            self._interrupted(status, arena)
+            if arena['phase'] == 'waiting':
+                return status, arena
+            if status.get('main_thread_age_ms', 0) > 250:
+                self._wait(deadline, status, arena)
+                continue
+            if not status['safe']:
+                raise RuntimeError("unsafe_context: " + json.dumps(status))
+            return status, arena
 
     @staticmethod
     def _observation(arena):
@@ -76,7 +118,10 @@ class BossEnv(gym.Env):
         while time.monotonic() < deadline:
             status, arena = self._read()
             if self.session and (not status["enabled"] or arena["phase"] == "stopped"):
-                raise RuntimeError("training authorization revoked: " + arena.get("result", ""))
+                self._interrupted(status, arena)
+            if status.get('main_thread_age_ms', 0) > 250:
+                self._wait(deadline, status, arena)
+                continue
             if status["enabled"] and (status["safe"] or arena.get("phase") == "waiting") and arena.get("synchronized"):
                 if not requested and arena["phase"] in ("armed", "waiting"):
                     self.identity = self.client._identity(status)
@@ -99,9 +144,10 @@ class BossEnv(gym.Env):
             raise RuntimeError("reset required")
         if not self.action_space.contains(action):
             raise ValueError("invalid combat action")
-        status, arena = self._read()
+        deadline = time.monotonic() + self.stall_timeout
+        status, arena = self._ready(deadline)
         action_id = None
-        if arena["phase"] == "running":
+        while arena["phase"] == "running":
             if not status["enabled"] or not status["safe"]:
                 raise RuntimeError("unsafe/unauthorized")
             move, jump, shoot, aim, dash = map(int, action)
@@ -112,15 +158,21 @@ class BossEnv(gym.Env):
                 # 死亡可能恰在提交期间发生；只有同回合已发布终态才可结算。
                 status, arena = self._read()
                 if arena["phase"] != "waiting":
+                    self._interrupted(status, arena)
+                    if receipt.get('reason') == 'unsafe_context' and status.get('main_thread_age_ms', 0) > 250:
+                        self._wait(deadline, status, arena)
+                        status, arena = self._ready(deadline)
+                        continue
                     raise RuntimeError(str(receipt))
             else:
                 action_id = receipt["action_id"]
-        deadline = time.monotonic() + 2
+            break
         start_tick = arena["ticks"]
         while True:
             status, arena = self._read()
             if not status["enabled"] or arena["phase"] == "stopped" or arena["round"] != self.round:
-                raise RuntimeError("training interrupted")
+                self._interrupted(status, arena)
+                raise RuntimeError("round_changed: " + json.dumps(arena))
             if arena["phase"] == "waiting":
                 break
             if action_id is not None and status["action_id"] != action_id:
@@ -128,10 +180,21 @@ class BossEnv(gym.Env):
             if status["state"] == "completed" and arena["ticks"] > start_tick:
                 break
             if status["state"] == "cancelled" and status["reason"] not in ("unsafe_context", "arena_round_ended"):
-                raise RuntimeError("action cancelled: " + status["reason"])
+                if status['reason'] != 'timeout' or 'main_thread_age_ms' not in status:
+                    raise RuntimeError("action cancelled: " + status["reason"])
+                # 保留动作 750ms 过期；等待新游戏帧，绝不重放过期输入。
+                if status['safe'] and status['main_thread_age_ms'] <= 250 and arena['ticks'] > start_tick:
+                    logging.warning("action_timeout_recovered action=%s applied_ticks=%s", action_id, status.get('applied_ticks'))
+                    break
             if time.monotonic() >= deadline:
-                raise TimeoutError("combat action timeout")
-            time.sleep(.01)
+                raise TimeoutError("game_update_timeout: " + json.dumps(dict(action=status, arena=arena)))
+            if status.get('main_thread_age_ms', 0) > 250 or status.get('reason') == 'timeout':
+                self._wait(deadline, status, arena)
+            else:
+                time.sleep(.01)
+        if self.waiting:
+            logging.info("game_update_resumed round=%s tick=%s", self.round, arena['ticks'])
+            self.waiting = False
         terminal = arena["phase"] == "waiting"
         damage = arena["damage"]
         reward = .2 * max(0, damage - self.damage) / max(1, arena["boss_max_life"])

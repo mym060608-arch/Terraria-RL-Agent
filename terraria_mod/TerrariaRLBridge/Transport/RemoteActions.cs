@@ -12,6 +12,7 @@ public sealed class RemoteActions
     private bool enabled, safe;
     private long nextId, id;
     private long revocation;
+    private string disableReason = "default_disabled";
     public long Revocation { get { lock (gate) return revocation; } }
     private object arenaStatus = new { schema = "boss-arena-1", phase = "stopped" };
     public void PublishArena(object status) { lock (gate) arenaStatus = status; }
@@ -43,12 +44,12 @@ public sealed class RemoteActions
     public bool Enabled { get { lock (gate) return enabled; } }
     private bool Busy => state == "received" || state == "applied";
     private void Cancel(string why) { if (Busy) { state = "cancelled"; reason = why; remaining = 0; } }
-    public void Disable(string why) { lock (gate) { resetRequested = false; revocation++; enabled = false; safe = false; Cancel(why); } }
+    public void Disable(string why) { lock (gate) { if (enabled) disableReason = why; resetRequested = false; revocation++; enabled = false; safe = false; Cancel(why); } }
     public void NewWorld() { lock (gate) { Disable("world_changed"); world = Guid.NewGuid().ToString("N"); } }
-    public void Enable() { lock (gate) { Cancel("reauthorized"); enabled = true; safe = false; } }
+    public void Enable() { lock (gate) { Cancel("reauthorized"); enabled = true; safe = false; disableReason = ""; } }
     public void Safety(bool canControl) { lock (gate) { safe = canControl; heartbeat = clock(); if (!safe) Cancel("unsafe_context"); Expire(); } }
     private void Expire() { if (Busy && clock() >= deadline) Cancel("timeout"); }
-    public object Info(string instance) { lock (gate) { Expire(); return new { transport_instance_id = instance, action_world_id = world, enabled, safe, action_id = id, state, reason, applied_ticks = applied }; } }
+    public object Info(string instance) { lock (gate) { Expire(); return new { transport_instance_id = instance, action_world_id = world, enabled, safe, action_id = id, state, reason, applied_ticks = applied, main_thread_age_ms = Math.Max(0, clock() - heartbeat), disable_reason = disableReason }; } }
     public object Submit(string targetWorld, int x, bool j, int ticks, bool combat = false, bool shoot = false, int aim = 0, bool dash = false)
     {
         lock (gate)

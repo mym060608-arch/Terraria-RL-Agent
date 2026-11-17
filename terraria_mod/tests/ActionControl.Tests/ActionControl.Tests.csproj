@@ -2,6 +2,7 @@
 <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
 <ItemGroup>
 <Compile Include="../../TerrariaRLBridge/Transport/RemoteActions.cs" />
+<Compile Include="../../TerrariaRLBridge/Training/TrainingKeyDefaults.cs" />
 <Compile Include="../../TerrariaRLBridge/Transport/ActionProtocol.cs" />
 <Compile Include="../../TerrariaRLBridge/Training/BossEpisode.cs" />
 <Compile Include="../../TerrariaRLBridge/Training/BossLoadout.cs" />

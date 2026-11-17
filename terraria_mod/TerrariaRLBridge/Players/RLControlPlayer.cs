@@ -8,6 +8,7 @@ namespace TerrariaRLBridge.Players
 {
 	public class RLControlPlayer : ModPlayer
 	{
+        public static System.Func<bool> BackgroundPermission = () => false;
 		private enum MoveMode { None, Left, Right }
 
 		private MoveMode mode;
@@ -30,7 +31,7 @@ namespace TerrariaRLBridge.Players
 
 		private bool CanControl(bool allowDead = false) =>
 			Main.netMode == NetmodeID.SinglePlayer && Player.whoAmI == Main.myPlayer &&
-			Player.active && (allowDead || !Player.dead) && !Player.ghost && Main.hasFocus &&
+			Player.active && (allowDead || !Player.dead) && !Player.ghost && (Main.hasFocus || (!AutoActive && BackgroundPermission())) &&
 			!Main.gameMenu && !Main.gamePaused && !Main.ingameOptionsWindow &&
 			!Main.inFancyUI && !Main.mapFullscreen && !Main.playerInventory &&
 			!Main.drawingPlayerChat && !Main.editSign && !Main.editChest &&

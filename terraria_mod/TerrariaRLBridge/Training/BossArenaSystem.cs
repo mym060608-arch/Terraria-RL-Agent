@@ -82,7 +82,7 @@ public sealed class BossArenaSystem : ModSystem
         { Stop("authorization_or_world_changed"); return; }
         if (Episode.Phase == "armed")
         {
-            if (!Main.hasFocus || Stopwatch.GetElapsedTime(armedAt).TotalSeconds > 15) Stop("arming_cancelled");
+            if ((!Main.hasFocus && !RLControlPlayer.BackgroundPermission()) || Stopwatch.GetElapsedTime(armedAt).TotalSeconds > 15) Stop("arming_cancelled");
             return;
         }
         if (!trainee.GetModPlayer<RLControlPlayer>().CanArenaUpdate()) Stop("unsafe_context");
@@ -162,7 +162,7 @@ public sealed class BossArenaSystem : ModSystem
     {
         if (!Active) return;
         Episode.Stop(reason); Cleanup(); boss = null;
-        Actions.Disable("arena_stopped");
+        Actions.Disable(reason);
         trainee?.GetModPlayer<RLControlPlayer>().ReleaseRemote();
         Publish("stopped");
     }
@@ -228,7 +228,7 @@ public sealed class BossArenaCommand : ModCommand
         else if (args.Length == 1 && args[0] == "status") caller.Reply(JsonSerializer.Serialize(arena.Status()));
         else if (args.Length is 2 or 3 && (args[0] == "start" || args[0] == "train") && args[1] == "confirm")
         {
-            int seconds = 120;
+            int seconds = 30;
             if (args.Length == 3 && (!int.TryParse(args[2], out seconds) || seconds < 10 || seconds > 600))
             { caller.Reply(Usage); return; }
             caller.Reply(arena.Start(seconds, args[0] == "train"));

@@ -43,6 +43,55 @@ class FakeClient:
 
 
 class BossTests(unittest.TestCase):
+    def test_stalled_game_has_bounded_wait_and_does_not_submit_stale_input(self):
+        env = self.env()
+        env.reset()
+        env.client.status['main_thread_age_ms'] = 5000
+        with patch.object(env.client, '_action_request') as submit, patch('rl_agent.boss_env.time.monotonic', side_effect=[0, 31]):
+            with self.assertRaisesRegex(TimeoutError, 'game_update_timeout'):
+                env.step([0]*5)
+            submit.assert_not_called()
+
+    def test_emergency_revocation_during_stall_is_not_recovered(self):
+        env = self.env()
+        env.reset()
+        env.client.status.update(enabled=False, disable_reason='emergency_stop', main_thread_age_ms=5000)
+        with self.assertRaisesRegex(RuntimeError, 'emergency_stop'):
+            env.step([0]*5)
+
+    def test_action_channel_disconnect_is_not_recovered(self):
+        from rl_agent.tcp_client import ConnectionError
+        env = self.env()
+        env.reset()
+        with patch.object(env.client, 'action_status', side_effect=ConnectionError('peer_closed')):
+            with self.assertRaisesRegex(RuntimeError, 'action_channel_disconnected'):
+                env.step([0]*5)
+
+    def test_display_move_timeout_waits_for_fresh_tick_without_replaying_action(self):
+        env = self.env()
+        env.reset()
+        client = env.client
+        submitted = []
+        reads = 0
+        def submit(kind, payload):
+            submitted.append(payload)
+            client.status.update(state="cancelled", reason="timeout", action_id=1, main_thread_age_ms=5000)
+            return dict(state="received", action_id=1)
+        def status():
+            nonlocal reads
+            reads += 1
+            if reads >= 4:
+                client.status['main_thread_age_ms'] = 0
+                client.arena['ticks'] = 1
+            return client.status.copy()
+        client._action_request = submit
+        client.action_status = status
+        with patch('rl_agent.boss_env.time.sleep'):
+            _, _, terminated, truncated, _ = env.step([0]*5)
+        self.assertFalse(terminated or truncated)
+        self.assertEqual(len(submitted), 1)  # 过期输入不能重放
+        self.assertGreaterEqual(reads, 4)  # 不能返回冻结的观测
+
     def env(self):
         env = BossEnv()
         env.client = FakeClient()
