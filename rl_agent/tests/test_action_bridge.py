@@ -25,6 +25,23 @@ class ActionIntegrationTests(unittest.TestCase):
         self.assertEqual(status['state'], 'completed')
         self.assertEqual(status['applied_ticks'], 2)
 
+    def test_enable_before_new_connection_is_revoked(self):
+        # 等待旧连接完整结束，再通过测试宿主 stdin 模拟连接前人工 enable。
+        self.client.disconnect()
+        self.process.communicate('stop\n', timeout=3)
+        import subprocess
+        self.process = subprocess.Popen(['dotnet', str(baseline.HOST)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.client.port = int(self.process.stdout.readline())
+        self.publish('action:enable')
+        self.client.connect()
+        status = self.client.action_status()
+        self.assertFalse(status['enabled'])
+        self.assertEqual(self.client.action(status, 1, False, 4)['reason'], 'unauthorized')
+        identity = self.arm()
+        self.assertTrue(identity['enabled'])
+        self.assertEqual(self.client.action(identity, 1, False, 4)['state'], 'received')
+
     def test_authority_identity_and_parameters(self):
         identity = self.client.action_status()
         self.assertEqual(self.client.action(identity)['reason'], 'unauthorized')

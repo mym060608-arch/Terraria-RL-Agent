@@ -90,8 +90,11 @@ class RecordedEnv(gym.Wrapper):
         self.completed = deque(maxlen=100)
         self.window = deque(maxlen=config.death_window)
         self.last_summary = None
+        self.death_stopped = False
 
     def reset(self, **kwargs):
+        if self.death_stopped:
+            raise EpisodeInterrupted("training_stopped_after_death")
         if self.active:
             self.interrupt("explicit_reset")
         self.episode_id = uuid.uuid4().hex
@@ -110,6 +113,8 @@ class RecordedEnv(gym.Wrapper):
             raise
 
     def step(self, action):
+        if self.death_stopped:
+            raise EpisodeInterrupted("training_stopped_after_death")
         try:
             obs, reward, terminated, truncated, info = self.env.step(action)
         except BaseException as exc:
@@ -130,6 +135,8 @@ class RecordedEnv(gym.Wrapper):
             reason = info.get("end_reason") or ("terminated" if terminated else "truncated")
             self.finish(reason, True, terminated, truncated)
             if reason == "player_dead" and terminated and info.get("terminal", {}).get("cause") == "death" and info["terminal"].get("evidence"):
+                # 跨回合保留，不能因角色复活或 SB3 自动 reset 清除。
+                self.death_stopped = True
                 death = {"episode_id": self.episode_id, "reward": self.reward, "evidence": info["terminal"],
                          "last_observed": self.last_summary, "window": list(self.window),
                          "action_counts": {str(a): sum(r["action"] == a for r in self.window) for a in range(3)},

@@ -37,6 +37,9 @@ Keys.StopAutoMove.JustPressed=true; Keys.AutoLeft.JustPressed=true; Frame(); Key
 Check(!p.AutoActive,"Phase01 stop priority");
 remote.Enable(); remote.Safety(true); remote.Submit(Field(remote.Info("s"),"action_world_id"),1,true,30); Frame();
 Check(p.Player.controlRight && p.Player.controlJump,"remote native controls");
+remote.Disable("new_connection"); Frame();
+Check(!p.Player.controlRight && !p.Player.controlJump && !remote.Enabled,"new connection releases native input on main thread");
+remote.Enable(); remote.Safety(true); remote.Submit(Field(remote.Info("s"),"action_world_id"),1,true,30); Frame();
 Keys.AutoLeft.JustPressed=true; Frame(); Keys.AutoLeft.JustPressed=false; Check(!p.AutoActive,"ownership conflict");
 Keys.StopAutoMove.JustPressed=true; Frame(); Keys.StopAutoMove.JustPressed=false;
 Check(!remote.Enabled && !p.Player.controlRight && !p.Player.controlJump,"emergency release");

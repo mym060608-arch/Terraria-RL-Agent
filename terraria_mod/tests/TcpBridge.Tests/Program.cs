@@ -116,6 +116,53 @@ static async Task<(byte Type, uint Id, byte[] Payload)> ReadResponseAsync(Networ
 
 if (args.Contains("--self-test"))
 {
+    // 真正的服务端 accept 路径：连接前授权及未完成动作均不能被新连接继承。
+    var authority = new RemoteActions();
+    authority.Enable(); authority.Safety(true);
+    string authWorld = JsonSerializer.SerializeToElement(authority.Info("s")).GetProperty("action_world_id").GetString();
+    authority.Submit(authWorld, 1, false, 30);
+    var releaseRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseComplete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using (var authServer = new BridgeServer(mailbox, _ => { }, 0, 3000, authority,
+        token => { releaseRequested.TrySetResult(true); return releaseComplete.Task.WaitAsync(token); }))
+    {
+        authServer.Start();
+        using var authClient = new TcpClient();
+        await authClient.ConnectAsync(IPAddress.Loopback, authServer.Port);
+        var authStream = authClient.GetStream();
+        await authStream.WriteAsync(BridgeProtocol.Frame(10, 1, Array.Empty<byte>(), 2));
+        await releaseRequested.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.Delay(20);
+        if (authStream.DataAvailable) throw new Exception("request served before main-thread release");
+        releaseComplete.TrySetResult(true);
+        var authResponse = await ReadResponseAsync(authStream);
+        var authStatus = JsonDocument.Parse(authResponse.Payload).RootElement;
+        if (authStatus.GetProperty("enabled").GetBoolean() || authority.Tick(out _, out _)
+            || authStatus.GetProperty("reason").GetString() != "new_connection")
+            throw new Exception("new connection inherited authorization/input");
+        authority.Enable(); authority.Safety(true);
+        await authStream.WriteAsync(BridgeProtocol.Frame(10, 2, Array.Empty<byte>(), 2));
+        authResponse = await ReadResponseAsync(authStream);
+        if (!JsonDocument.Parse(authResponse.Payload).RootElement.GetProperty("enabled").GetBoolean())
+            throw new Exception("post-connect manual enable failed");
+        authServer.Dispose();
+        await authServer.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+    Console.WriteLine("PASS new connection revokes authority, waits for main-thread release, cancels pending input, accepts later manual enable (4 checks)");
+    using (var stalledServer = new BridgeServer(mailbox, _ => { }, 0, 50, authority,
+        token => Task.Delay(Timeout.Infinite, token)))
+    {
+        stalledServer.Start();
+        using var stalledClient = new TcpClient();
+        await stalledClient.ConnectAsync(IPAddress.Loopback, stalledServer.Port);
+        using var deadline = new CancellationTokenSource(3000);
+        byte[] probe = new byte[1];
+        if (await stalledClient.GetStream().ReadAsync(probe, deadline.Token) != 0 || authority.Enabled)
+            throw new Exception("release timeout did not close/revoke session");
+        stalledServer.Dispose();
+        await stalledServer.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+    Console.WriteLine("PASS main-thread release timeout closes connection and revokes (1 check)");
     // ---- 既有 4 项 mailbox 检查保持 ----
     var first = Make(1, 1, true);
     var second = Make(2, 2, false);

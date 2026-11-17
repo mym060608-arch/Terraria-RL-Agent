@@ -19,11 +19,14 @@ public sealed class BridgeServer : IDisposable
     private readonly TcpListener listener;
     private readonly CancellationTokenSource stopping = new();
     private readonly int timeoutMs;
+    private readonly Func<CancellationToken, Task> releaseInput;
     private readonly string instanceId = Guid.NewGuid().ToString("N");
     public Task Completion { get; private set; } = Task.CompletedTask;
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
-    public BridgeServer(SnapshotMailbox mailbox, Action<string> log, int port = 7778, int timeoutMs = 5000, RemoteActions actions = null)
+    public BridgeServer(SnapshotMailbox mailbox, Action<string> log, int port = 7778, int timeoutMs = 5000, RemoteActions actions = null,
+        Func<CancellationToken, Task> releaseInput = null)
     {
+        this.releaseInput = releaseInput;
         this.actions = actions ?? new RemoteActions();
         this.mailbox = mailbox; this.log = log; this.timeoutMs = timeoutMs;
         listener = new TcpListener(IPAddress.Loopback, port);
@@ -48,9 +51,18 @@ public sealed class BridgeServer : IDisposable
             while (!stopping.IsCancellationRequested)
             {
                 using var client = await listener.AcceptTcpClientAsync(stopping.Token);
+                // 新连接不能继承连接前授权；取消输入后由主线程既有释放路径清除按键。
+                actions.Disable("new_connection");
                 client.NoDelay = true;
                 log("[P03-T01] connected");
-                try { await ServeAsync(client.GetStream()); }
+                try
+                {
+                    // 游戏宿主在主线程确认按键释放；确认之前不处理任何客户端请求。
+                    using var releaseDeadline = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+                    releaseDeadline.CancelAfter(timeoutMs);
+                    if (releaseInput != null) await releaseInput(releaseDeadline.Token);
+                    await ServeAsync(client.GetStream());
+                }
                 catch (OperationCanceledException) { log("[P03-T01] timeout_or_stop"); }
                 catch (IOException) { log("[P03-T01] peer_disconnected"); }
                 catch (SocketException) { log("[P03-T01] connection_error"); }

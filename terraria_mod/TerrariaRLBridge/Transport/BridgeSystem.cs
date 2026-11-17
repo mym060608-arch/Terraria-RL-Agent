@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -12,19 +14,30 @@ public sealed class BridgeSystem : ModSystem
     public RemoteActions Actions { get; } = new();
     private readonly SnapshotMailbox mailbox = new();
     private BridgeServer server;
+    private TaskCompletionSource<bool> pendingRelease;
+    private Task ReleaseForConnection(CancellationToken token)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref pendingRelease, completion)?.TrySetCanceled();
+        return completion.Task.WaitAsync(token);
+    }
     public bool Running => server != null && !server.Completion.IsCompleted;
     public void StartServer()
     {
         if (Running) return;
         StopServer();
-        var candidate = new BridgeServer(mailbox, message => Mod.Logger.Info(message), actions: Actions);
+        var candidate = new BridgeServer(mailbox, message => Mod.Logger.Info(message), actions: Actions,
+            releaseInput: ReleaseForConnection);
         try { candidate.Start(); server = candidate; }
         catch { candidate.Dispose(); throw; }
     }
-    public void StopServer() { Actions.Disable("service_stopped"); Release(); server?.Dispose(); server = null; mailbox.Publish((SnapshotBundle)null); }
+    public void StopServer() { Actions.Disable("service_stopped"); Release(); server?.Dispose(); server = null; Interlocked.Exchange(ref pendingRelease, null)?.TrySetCanceled(); mailbox.Publish((SnapshotBundle)null); }
     // 此钩子在主线程执行，包括暂停时的输入更新；不触发重新采集。
     public override void PostUpdateInput()
     {
+        // 网络线程只提出请求；游戏输入字段仍只在主线程修改。
+        var release = Interlocked.Exchange(ref pendingRelease, null);
+        if (release != null) { Release(); release.TrySetResult(true); }
         if (!Main.gameMenu && Main.LocalPlayer != null)
         {
             var control = Main.LocalPlayer.GetModPlayer<RLControlPlayer>();

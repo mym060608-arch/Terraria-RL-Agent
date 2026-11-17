@@ -39,11 +39,11 @@ def make_env(config):
     if config.backend == "synthetic":
         from .synthetic import SyntheticMovementEnv
         return SyntheticMovementEnv(exp, seed=exp.seed)
-    from rl_agent.terraria_env import TerrariaEnv
+    from .game_env import TrainingTerrariaEnv
     from rl_agent.movement_reward import MovementRewardConfig
     fields = exp.env.to_dict()
     fields.pop("num_envs")
-    return TerrariaEnv(**fields, reward_config=MovementRewardConfig(**exp.reward.to_dict()))
+    return TrainingTerrariaEnv(**fields, reward_config=MovementRewardConfig(**exp.reward.to_dict()))
 
 
 def await_authorization(env, config):
@@ -52,11 +52,13 @@ def await_authorization(env, config):
         return
     from rl_agent.terraria_env import EpisodeInterrupted
     env.client.connect()
-    print("TCP 已连接。请在游戏内执行 /rlbridge enable，关闭聊天框并保持游戏焦点。", flush=True)
     deadline = time.monotonic() + config.authorization_timeout
     identity = None
     while time.monotonic() < deadline:
         status = env._status()
+        if identity is None:
+            # 首个响应说明服务端已完成 accept 撤权，避免终端提示早于撤权。
+            print("TCP 已连接。请在游戏内执行 /rlbridge enable，关闭聊天框并保持游戏焦点。", flush=True)
         current = (status["transport_instance_id"], status["action_world_id"])
         if identity is not None and current != identity:
             raise EpisodeInterrupted("authorization_identity_changed")
