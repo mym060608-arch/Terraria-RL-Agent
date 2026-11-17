@@ -93,6 +93,12 @@ foreach(int type in new[]{43,201,202,203,204,205,527,528,529,530,531}) {
 }
 var other=new Projectile{type=1};blocker.OnSpawn(other,null);Check(other.active,"ordinary projectile preserved");
 Main.LocalPlayer.name="normal";var normalDeath=new Projectile{type=43};blocker.OnSpawn(normalDeath,null);Check(normalDeath.active,"other character tombstone preserved");Main.LocalPlayer.name="RLTraining";
+arena.Active=false;
+var outsideRound=new Projectile{type=43};blocker.OnSpawn(outsideRound,null);Check(!outsideRound.active,"tombstone blocked outside active round");
+var far=Main.tile[10,10];far.HasTile=true;far.TileType=85;
+maintenance.ClearWorld();
+for(int i=0;i<4;i++) maintenance.PreUpdateWorld();
+Check(!far.HasTile,"incremental cleanup reaches far tombstone");
 system.ClearWorld(); Main.time=99;Main.dayTime=false;tomb.HasTile=true;tomb.TileType=85;maintenance.ClearWorld();maintenance.PreUpdateWorld();maintenance.PostUpdateWorld();
 var normalWorld=new Projectile{type=43};blocker.OnSpawn(normalWorld,null);
 Check(Main.time==99 && !Main.dayTime && tomb.HasTile && normalWorld.active,"ordinary world time tiles and tombstones untouched");

@@ -2,7 +2,7 @@ using TerrariaRLBridge.Players;
 namespace Terraria {
  public class NPC { public int whoAmI; public bool active=true, friendly, townNPC; public object Globals=new(); }
  public class Player {
-  public int whoAmI, talkNPC=-1; public bool active=true, dead, ghost, controlLeft, controlRight, controlJump;
+  public int whoAmI, talkNPC=-1; public bool active=true, dead, ghost, controlLeft, controlRight, controlJump, controlUseItem;
   public int ConsumedLifeCrystals, ConsumedLifeFruit, ConsumedManaCrystals;
   public int statLife, statLifeMax, statLifeMax2, statMana, statManaMax, statManaMax2, selectedItem;
   public Item[] inventory = Items(59), armor = Items(20), dye = Items(10), miscEquips = Items(5), miscDyes = Items(5);

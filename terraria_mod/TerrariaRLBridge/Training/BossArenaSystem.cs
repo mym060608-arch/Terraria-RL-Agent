@@ -23,13 +23,16 @@ public sealed class BossArenaSystem : ModSystem
     private bool markedArena;
     private NPC boss;
     private bool killed;
+    private bool synchronized;
+    private int minLife, maxLife;
+    public Vector2 AimTarget => boss != null ? boss.Center : Main.LocalPlayer.Center + new Vector2(100, 0);
     private long revocation;
     private int delay;
     private long armedAt;
     private string session = "";
     private RemoteActions Actions => ModContent.GetInstance<BridgeSystem>().Actions;
 
-    public string Start(int seconds)
+    public string Start(int seconds, bool training = false)
     {
         if (Active) return "already_active";
         var p = Main.LocalPlayer;
@@ -39,6 +42,8 @@ public sealed class BossArenaSystem : ModSystem
             return "requires_single_player_softcore_character_named_RLTraining";
         if (p.dead || p.ghost || p.GetModPlayer<RLControlPlayer>().AutoActive ||
             !Main.mouseItem.IsAir || Main.npc.Any(n => n.active && n.boss)) return "player_or_boss_conflict";
+        if (training && !ModContent.GetInstance<TrainingWorldSystem>().IsTrainingWorld) return "requires_training_world";
+        synchronized = training;
         var layout = ModContent.GetInstance<TrainingWorldSystem>().Layout;
         markedArena = layout != null;
         var resetPosition = markedArena
@@ -99,12 +104,13 @@ public sealed class BossArenaSystem : ModSystem
         // 在所有生成/重置前再次检查，避免输入钩子顺序产生一帧迟滞。
         if (Actions.Revocation != revocation) { Stop("authorization_changed"); return; }
         if (!trainee.GetModPlayer<RLControlPlayer>().CanArenaUpdate()) return;
-        if (Episode.Phase == "armed") { BeginRound(); return; }
+        if (Episode.Phase == "armed") { if (!synchronized || Actions.ConsumeReset()) BeginRound(); return; }
         if (Episode.Phase == "waiting")
         {
-            if (--delay <= 0) BeginRound();
+            if (synchronized ? Actions.ConsumeReset() : --delay <= 0) BeginRound();
             return;
         }
+        if (boss != null) minLife = Math.Min(minLife, killed ? 0 : Math.Max(0, boss.life));
         bool present = boss != null && boss.active && boss.type == NPCID.KingSlime &&
             Npcs.Contains(boss);
         if (Episode.Advance(trainee.dead, killed, present))
@@ -139,6 +145,7 @@ public sealed class BossArenaSystem : ModSystem
             (int)bossBottom.Y, NPCID.KingSlime, Target: trainee.whoAmI);
         if (index < 0 || index >= Main.maxNPCs || !Main.npc[index].active) { Stop("spawn_failed"); return; }
         boss = Main.npc[index]; Npcs.Spawned(boss, true);
+        minLife = maxLife = boss.lifeMax;
         Episode.Begin(); Publish("round_start");
     }
 
@@ -162,9 +169,18 @@ public sealed class BossArenaSystem : ModSystem
     public object Status() => new { schema = "boss-arena-1", session_id = session, phase = Episode.Phase,
         round = Episode.Round, wins = Episode.Wins, losses = Episode.Losses, timeouts = Episode.Timeouts,
         ticks = Episode.Ticks, limit_ticks = Episode.Limit, result = Episode.Result,
-        last_reward = Episode.Reward, total_reward = Episode.TotalReward };
+        last_reward = Episode.Reward, total_reward = Episode.TotalReward, synchronized,
+        damage = maxLife - minLife, boss_max_life = maxLife,
+        observation = trainee == null ? new float[12] : new float[] {
+            trainee.statLife / 100f, trainee.velocity.X / 20f, trainee.velocity.Y / 20f,
+            (AimTarget.X - trainee.Center.X) / 1000f, (AimTarget.Y - trainee.Center.Y) / 1000f,
+            boss == null ? 0 : boss.velocity.X / 20f, boss == null ? 0 : boss.velocity.Y / 20f,
+            maxLife == 0 ? 0 : minLife / (float)maxLife,
+            trainee.dashDelay / 60f, trainee.itemTime / 60f,
+            Episode.Limit == 0 ? 0 : Episode.Ticks / (float)Episode.Limit, trainee.dead ? 1 : 0 } };
     private void Publish(string evt = null)
     {
+        Actions.ConfigureRound(session, Episode.Round, synchronized && (Episode.Phase == "armed" || Episode.Phase == "waiting"));
         var status = Status(); Actions.PublishArena(status);
         if (evt != null) Mod.Logger.Info("[BossArena] " + JsonSerializer.Serialize(new { evt, status }));
     }
@@ -202,7 +218,7 @@ public sealed class BossArenaCommand : ModCommand
 {
     public override string Command => "rlarena";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/rlarena start confirm [10..600 seconds]|stop|status";
+    public override string Usage => "/rlarena start|train confirm [10..600 seconds]|stop|status";
     public override string Description => "专用测试世界的史莱姆王自动回合（默认关闭）";
     public override void Action(CommandCaller caller, string input, string[] args)
     {
@@ -210,12 +226,12 @@ public sealed class BossArenaCommand : ModCommand
         var arena = ModContent.GetInstance<BossArenaSystem>();
         if (args.Length == 1 && args[0] == "stop") { arena.Stop("local_stop"); caller.Reply("stopped"); }
         else if (args.Length == 1 && args[0] == "status") caller.Reply(JsonSerializer.Serialize(arena.Status()));
-        else if (args.Length is 2 or 3 && args[0] == "start" && args[1] == "confirm")
+        else if (args.Length is 2 or 3 && (args[0] == "start" || args[0] == "train") && args[1] == "confirm")
         {
             int seconds = 120;
             if (args.Length == 3 && (!int.TryParse(args[2], out seconds) || seconds < 10 || seconds > 600))
             { caller.Reply(Usage); return; }
-            caller.Reply(arena.Start(seconds));
+            caller.Reply(arena.Start(seconds, args[0] == "train"));
         }
         else caller.Reply(Usage);
     }

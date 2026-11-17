@@ -13,6 +13,8 @@ namespace TerrariaRLBridge.Players
 		private MoveMode mode;
 		private bool receivedGameplayInput;
         private bool remoteWritten;
+        public bool CombatActive { get; private set; }
+        public int AimOffset { get; private set; }
         private RemoteActions Remote => ModContent.GetInstance<BridgeSystem>().Actions;
         public bool AutoActive => mode != MoveMode.None;
         public bool CanRemoteControl() => CanControl() && !AutoActive;
@@ -21,6 +23,8 @@ namespace TerrariaRLBridge.Players
         {
             if (!remoteWritten) return;
             Player.controlLeft = Player.controlRight = Player.controlJump = false;
+            if (CombatActive) Player.controlUseItem = false;
+            CombatActive = false;
             remoteWritten = false;
         }
 
@@ -83,7 +87,15 @@ namespace TerrariaRLBridge.Players
                 Player.controlLeft = x < 0; Player.controlRight = x > 0; Player.controlJump = jump;
             }))
             {
-                remoteWritten = true; receivedGameplayInput = false; return;
+                remoteWritten = true;
+                CombatActive = Remote.CombatTick(out bool fire, out int aim, out bool dash, out int tick);
+                if (CombatActive) {
+                    AimOffset = aim;
+                    Player.controlUseItem = fire;
+                    // 双击由原生方向输入序列触发，不改坐标、速度或冲刺冷却。
+                    if (dash && (tick == 1 || tick == 3)) Player.controlLeft = Player.controlRight = false;
+                }
+                receivedGameplayInput = false; return;
             }
             ReleaseRemote();
             // 文本输入可跳过 ProcessTriggers 直接进入此处，每次只使用一次正常输入信号。
