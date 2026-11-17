@@ -615,4 +615,13 @@ Test("v2 movement facts feed quality classifier field masks", () => {
     Check(absentQuality.Groups[ObservationQualityGroups.Movement].ReadStatus == ObservationReadStatus.Error);
     Check(!absentQuality.Movement.ReadOk);
 });
+Test("v4 five accessory capabilities combine without losing observations", () => {
+    P().accRunSpeed=6f; P().jumpBoost=true; P().autoJump=true; P().dashType=2; P().dashDelay=0;
+    Player.jumpSpeed=8.11f; Player.jumpHeight=20;
+    P().extraJumps[ExtraJump.SandstormInABottle.Type].Enable();
+    var r=source.Capture();
+    Check(r.Valid && r.Fields.SprintSpeedCap>r.Fields.NormalRunSpeedCap && r.Fields.AutoJumpEnabled &&
+        r.Fields.DashEnabled && r.Fields.ExtraJumpEnabled && r.EnabledJumps.Contains("sandstorm_in_a_bottle") &&
+        r.State.Contains("jump=balloon+frog") && r.UnsupportedSources=="-");
+});
 Console.WriteLine($"{passed}/{passed} movement observation tests passed (synthetic game stubs, not in-game validation).");

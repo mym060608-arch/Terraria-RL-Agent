@@ -345,6 +345,10 @@ class BridgeClient:
     def action_status(self) -> dict:
         return self._action_request(10)
 
+    def arena_status(self) -> dict:
+        """只读 Boss 回合状态；启动仍需游戏内显式授权。"""
+        return self._action_request(13)
+
     def _action_request(self, kind: int, data: dict | None = None) -> dict:
         response, payload = self._request(kind, b"" if data is None else json.dumps(data).encode(), 2)
         try:

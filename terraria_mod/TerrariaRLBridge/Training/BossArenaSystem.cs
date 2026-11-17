@@ -1,0 +1,222 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Text.Json;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.ID;
+using Terraria.ModLoader;
+using TerrariaRLBridge.Players;
+using TerrariaRLBridge.Transport;
+
+namespace TerrariaRLBridge.Training;
+
+public sealed class BossArenaSystem : ModSystem
+{
+    public BossEpisode Episode { get; private set; } = new();
+    public bool Active => Episode.Active;
+    public ArenaNpcRegistry Npcs { get; } = new();
+    private Player trainee;
+    private Vector2 origin;
+    private Vector2 bossBottom;
+    private bool markedArena;
+    private NPC boss;
+    private bool killed;
+    private long revocation;
+    private int delay;
+    private long armedAt;
+    private string session = "";
+    private RemoteActions Actions => ModContent.GetInstance<BridgeSystem>().Actions;
+
+    public string Start(int seconds)
+    {
+        if (Active) return "already_active";
+        var p = Main.LocalPlayer;
+        // 世界名称不限；仅允许指定的可丢弃软核角色，确认后会替换物品及基础属性。
+        if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu ||
+            !string.Equals(p.name, "RLTraining", StringComparison.Ordinal) || p.difficulty != 0)
+            return "requires_single_player_softcore_character_named_RLTraining";
+        if (p.dead || p.ghost || p.GetModPlayer<RLControlPlayer>().AutoActive ||
+            !Main.mouseItem.IsAir || Main.npc.Any(n => n.active && n.boss)) return "player_or_boss_conflict";
+        var layout = ModContent.GetInstance<TrainingWorldSystem>().Layout;
+        markedArena = layout != null;
+        var resetPosition = markedArena
+            ? new Vector2(layout.SpawnX * 16 + 8 - p.width / 2, layout.GroundY * 16 - p.height)
+            : p.position;
+        bossBottom = markedArena
+            ? new Vector2(layout.BossX * 16 + 8, layout.GroundY * 16)
+            : p.Center + new Vector2(480, 0);
+        if (!ClearSpace(resetPosition, p.width, p.height) || !BossSpaceClear() ||
+            (markedArena && !Collision.SolidCollision(resetPosition + new Vector2(0, p.height), p.width, 2)))
+            return "requires_open_arena_with_400px_clearance_to_right";
+        trainee = p; origin = resetPosition; boss = null; killed = false;
+        Mod.Logger.Info($"[BossArena] position_source={(markedArena ? "training_world_v1" : "player_position")} reset=({origin.X},{origin.Y}) boss_bottom=({bossBottom.X},{bossBottom.Y})");
+        Episode = new BossEpisode(); Episode.Arm(seconds * 60);
+        revocation = Actions.Revocation; session = Guid.NewGuid().ToString("N");
+        armedAt = Stopwatch.GetTimestamp(); delay = 180;
+        Publish("armed");
+        return "armed_close_chat_within_15s_fixed_loadout_replaces_test_character_items";
+    }
+
+    private static bool ClearSpace(Vector2 position, int width, int height) =>
+        position.X > 32 && position.Y > 32 && position.X + width < Main.maxTilesX * 16 - 32 &&
+        position.Y + height < Main.maxTilesY * 16 - 32 && !Collision.SolidCollision(position, width, height);
+
+    private bool BossSpaceClear() => markedArena
+        ? ClearSpace(bossBottom - new Vector2(160, 256), 320, 256) &&
+          Collision.SolidCollision(bossBottom + new Vector2(-80, 0), 160, 2)
+        : ClearSpace(bossBottom + new Vector2(-80, -120), 160, 120);
+
+    // 输入钩子即使在暂停期间仍会运行；停止不依赖世界继续推进。
+    public override void PostUpdateInput()
+    {
+        if (!Active) return;
+        if (TerrariaRLBridge.StopAutoMove?.JustPressed == true) { Stop("emergency_stop"); return; }
+        if (Actions.Revocation != revocation || Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer || Main.LocalPlayer != trainee)
+        { Stop("authorization_or_world_changed"); return; }
+        if (Episode.Phase == "armed")
+        {
+            if (!Main.hasFocus || Stopwatch.GetElapsedTime(armedAt).TotalSeconds > 15) Stop("arming_cancelled");
+            return;
+        }
+        if (!trainee.GetModPlayer<RLControlPlayer>().CanArenaUpdate()) Stop("unsafe_context");
+    }
+
+    public override void PostUpdateEverything()
+    {
+        try { UpdateArena(); }
+        catch (Exception ex)
+        {
+            Stop("arena_error");
+            Mod.Logger.Error("[BossArena] stopped after update error", ex);
+        }
+    }
+
+    private void UpdateArena()
+    {
+        if (!Active) return;
+        // 在所有生成/重置前再次检查，避免输入钩子顺序产生一帧迟滞。
+        if (Actions.Revocation != revocation) { Stop("authorization_changed"); return; }
+        if (!trainee.GetModPlayer<RLControlPlayer>().CanArenaUpdate()) return;
+        if (Episode.Phase == "armed") { BeginRound(); return; }
+        if (Episode.Phase == "waiting")
+        {
+            if (--delay <= 0) BeginRound();
+            return;
+        }
+        bool present = boss != null && boss.active && boss.type == NPCID.KingSlime &&
+            Npcs.Contains(boss);
+        if (Episode.Advance(trainee.dead, killed, present))
+        {
+            Actions.CancelPending("arena_round_ended"); trainee.GetModPlayer<RLControlPlayer>().ReleaseRemote();
+            Cleanup(); delay = 180; Publish("round_end");
+        }
+        else Publish();
+    }
+
+    private void BeginRound()
+    {
+        Cleanup();
+        if (Main.npc.Any(n => n.active && n.boss)) { Stop("foreign_boss_present"); return; }
+        if (!ClearSpace(origin, trainee.width, trainee.height) || !BossSpaceClear() ||
+            (markedArena && !Collision.SolidCollision(origin + new Vector2(0, trainee.height), trainee.width, 2)))
+        { Stop("arena_obstructed"); return; }
+        Actions.CancelPending("arena_reset"); trainee.GetModPlayer<RLControlPlayer>().ReleaseRemote();
+        if (trainee.dead) trainee.Spawn(PlayerSpawnContext.ReviveFromDeath);
+        trainee.RemoveAllGrapplingHooks(); trainee.mount.Dismount(trainee);
+        trainee.Teleport(origin, TeleportationStyleID.RodOfDiscord);
+        trainee.velocity = Vector2.Zero; trainee.fallStart = (int)(origin.Y / 16);
+        Array.Clear(trainee.buffType); Array.Clear(trainee.buffTime);
+        trainee.breath = trainee.breathMax; trainee.lavaTime = trainee.lavaMax;
+        trainee.immune = false; trainee.immuneTime = 0; Array.Clear(trainee.hurtCooldowns);
+        trainee.itemAnimation = trainee.itemTime = 0;
+        trainee.controlUseItem = trainee.controlUseTile = trainee.channel = false;
+        trainee.controlLeft = trainee.controlRight = trainee.controlJump = false;
+        BossLoadout.Apply(trainee);
+        killed = false;
+        int index = NPC.NewNPC(new EntitySource_Misc("RLTraining"), (int)bossBottom.X,
+            (int)bossBottom.Y, NPCID.KingSlime, Target: trainee.whoAmI);
+        if (index < 0 || index >= Main.maxNPCs || !Main.npc[index].active) { Stop("spawn_failed"); return; }
+        boss = Main.npc[index]; Npcs.Spawned(boss, true);
+        Episode.Begin(); Publish("round_start");
+    }
+
+    public void NotifyKilled(NPC npc)
+    { if (Active && ReferenceEquals(npc, boss) && Npcs.Contains(npc)) killed = true; }
+    private void Cleanup()
+    {
+        // 直接取消训练实体，避免 Kill 触发掉落、分裂或新的弹幕。
+        Npcs.Cleanup(Main.npc);
+        foreach (var p in Main.projectile)
+            if (p.active && p.GetGlobalProjectile<ArenaProjectile>().Owned) p.active = false;
+    }
+    public void Stop(string reason)
+    {
+        if (!Active) return;
+        Episode.Stop(reason); Cleanup(); boss = null;
+        Actions.Disable("arena_stopped");
+        trainee?.GetModPlayer<RLControlPlayer>().ReleaseRemote();
+        Publish("stopped");
+    }
+    public object Status() => new { schema = "boss-arena-1", session_id = session, phase = Episode.Phase,
+        round = Episode.Round, wins = Episode.Wins, losses = Episode.Losses, timeouts = Episode.Timeouts,
+        ticks = Episode.Ticks, limit_ticks = Episode.Limit, result = Episode.Result,
+        last_reward = Episode.Reward, total_reward = Episode.TotalReward };
+    private void Publish(string evt = null)
+    {
+        var status = Status(); Actions.PublishArena(status);
+        if (evt != null) Mod.Logger.Info("[BossArena] " + JsonSerializer.Serialize(new { evt, status }));
+    }
+    public override void OnWorldUnload() => Stop("world_unloaded");
+    public override void ClearWorld() { Stop("world_cleared"); Episode = new(); session = ""; Publish(); }
+    public override void Unload() => Stop("mod_unloaded");
+}
+
+public sealed class ArenaNpc : GlobalNPC
+{
+    public override bool InstancePerEntity => true;
+    public override void OnSpawn(NPC npc, IEntitySource source)
+    {
+        var arena = ModContent.GetInstance<BossArenaSystem>();
+        arena.Npcs.Spawned(npc, arena.Active);
+    }
+    public override bool PreKill(NPC npc)
+    {
+        if (!ModContent.GetInstance<BossArenaSystem>().Npcs.Contains(npc)) return true;
+        ModContent.GetInstance<BossArenaSystem>().NotifyKilled(npc);
+        return false; // 官方 PreKill：抑制战利品及 Boss 进度事件，仍允许死亡。
+    }
+}
+
+public sealed class ArenaProjectile : GlobalProjectile
+{
+    public override bool InstancePerEntity => true;
+    public bool Owned;
+    public override void OnSpawn(Projectile projectile, IEntitySource source) =>
+        Owned = ModContent.GetInstance<BossArenaSystem>().Active &&
+            (projectile.hostile || projectile.owner == Main.myPlayer);
+}
+
+public sealed class BossArenaCommand : ModCommand
+{
+    public override string Command => "rlarena";
+    public override CommandType Type => CommandType.Chat;
+    public override string Usage => "/rlarena start confirm [10..600 seconds]|stop|status";
+    public override string Description => "专用测试世界的史莱姆王自动回合（默认关闭）";
+    public override void Action(CommandCaller caller, string input, string[] args)
+    {
+        if (Main.netMode != NetmodeID.SinglePlayer) { caller.Reply("single_player_only"); return; }
+        var arena = ModContent.GetInstance<BossArenaSystem>();
+        if (args.Length == 1 && args[0] == "stop") { arena.Stop("local_stop"); caller.Reply("stopped"); }
+        else if (args.Length == 1 && args[0] == "status") caller.Reply(JsonSerializer.Serialize(arena.Status()));
+        else if (args.Length is 2 or 3 && args[0] == "start" && args[1] == "confirm")
+        {
+            int seconds = 120;
+            if (args.Length == 3 && (!int.TryParse(args[2], out seconds) || seconds < 10 || seconds > 600))
+            { caller.Reply(Usage); return; }
+            caller.Reply(arena.Start(seconds));
+        }
+        else caller.Reply(Usage);
+    }
+}

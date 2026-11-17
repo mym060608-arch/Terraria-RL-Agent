@@ -27,7 +27,7 @@ public sealed class EnvironmentObservationSource : IEnvironmentSource
 		if (!tile.HasTile) return new(true);
 		int type = tile.TileType;
 		// 未核验类型即使虚化也保持未知，不能借虚化把模组/危险块冒充空气。
-		if (type != TileID.Dirt && type != TileID.Stone && type != TileID.Platforms)
+		if (type != TileID.Dirt && type != TileID.Stone && type != TileID.GrayBrick && type != TileID.Platforms)
 			return new(false, type, "unsupported_tile_type");
 		if ((int)tile.Slope > 4) return new(false, type, "invalid_slope");
 		// 仅普通木平台样式（frameY=0），沿用第一批的18像素帧对齐保护。

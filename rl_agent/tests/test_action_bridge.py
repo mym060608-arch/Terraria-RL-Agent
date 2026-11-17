@@ -12,6 +12,15 @@ class ActionIntegrationTests(unittest.TestCase):
         self.publish('action:enable')
         return self.client.action_status()
 
+    def test_arena_status_is_read_only_and_preserves_actions(self):
+        before = self.client.action_status()
+        status = self.client.arena_status()
+        self.assertEqual(status['arena']['schema'], 'boss-arena-1')
+        self.assertEqual(status['arena']['phase'], 'stopped')
+        self.assertEqual(self.client.action_status(), before)
+        identity = self.arm()
+        self.assertEqual(self.client.action(identity, 1, False, 1)['state'], 'received')
+
     def test_action_lifecycle(self):
         identity = self.arm()
         result = self.client.action(identity, -1, True, 2)

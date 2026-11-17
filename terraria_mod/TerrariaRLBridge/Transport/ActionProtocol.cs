@@ -12,6 +12,7 @@ public static class ActionProtocol
         try
         {
             if (type == 10 && payload.Length == 0) result = actions.Info(instance);
+            else if (type == 13 && payload.Length == 0) result = actions.ArenaInfo();
             else if (type == 11 || type == 12)
             {
                 using var doc = JsonDocument.Parse(payload);

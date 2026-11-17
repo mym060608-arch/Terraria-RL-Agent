@@ -33,6 +33,10 @@ Test("dirt stone wooden platform slopes halfblocks and actuation", () => {
         var r=source.Capture(); Check(r.Valid && r.Fields.environment_hazard_known[6,8] && !r.Fields.environment_contact_hazard[6,8]);
     }
 });
+Test("training gray brick is known harmless solid terrain", () => {
+    Put(6,8,Brick(38)); var r=source.Capture();
+    Check(r.Valid && r.Fields.environment_hazard_known[6,8] && !r.Fields.environment_contact_hazard[6,8]);
+});
 Test("all other types unknown including hazards furniture and mods", () => {
     foreach(int type in new[]{3,4,10,11,21,32,37,48,53,58,69,80,232,999}) foreach(bool actuated in new[]{false,true}) {
         var t=Brick(type); t.IsActuated=actuated; Put(6,8,t); var r=source.Capture();

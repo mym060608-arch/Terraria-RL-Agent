@@ -208,7 +208,7 @@ namespace Terraria.ID
 {
     public static class TileID
     {
-        public const ushort Dirt=0, Stone=1, Plants=3, Torches=4, ClosedDoor=10, OpenDoor=11, Platforms=19, Count=693;
+        public const ushort Dirt=0, Stone=1, GrayBrick=38, Plants=3, Torches=4, ClosedDoor=10, OpenDoor=11, Platforms=19, Count=693;
         public static class Sets { public static bool[] Platforms = new bool[1000]; }
     }
 }

@@ -71,8 +71,8 @@ Test("configuration parser fails closed for missing malformed unknown and invali
     var undertaker = Entry("undertaker");
     Check(undertaker == expected);
     const string unchangedSignature = "equipment-v1:26E42BFA2A1CB5C17DF5740C40D313CB2D62104EC770CDA596F44917F9740199";
-    Check(Entry("musket") == expected with { ProfileId="P02-T04-musket-test1-v1", WeaponType=96,
-        BaseUseTicks=32, BaseAnimationTicks=32, EquipmentSignature=unchangedSignature });
+    Check(Entry("musket") == expected with { ProfileId="P04-T05-musket-mobility-v4", WeaponType=96,
+        BaseUseTicks=32, BaseAnimationTicks=32, EquipmentSignature="equipment-v1:755DD251C0EFD33A1A652FB19DCAA08EEF4FEE14F865A8F98AC68DAB5AA9B728" });
     Check(Entry("ice_blade") == expected with { ProfileId="P02-T04-ice-blade-test1-v1", WeaponType=724,
         AttackMode="hybrid", AimMode="facing", RangeShape="sector", BaseUseTicks=55, BaseAnimationTicks=19,
         EquipmentSignature=unchangedSignature });
@@ -596,5 +596,16 @@ Test("v2 source reads item attributes into facts read-only", () => {
     p.HeldItem = new Item { type = 8, damage = -1, knockBack = 0, shootSpeed = 0, shoot = 0, useStyle = 1 };
     r = source.Capture(out raw);
     Check(!raw.Attributes.Known && !r.V2.ValueKnown[4] && !r.V2.MeasurementValid);
+});
+Test("v4 musket loadout matches shipped profile but altered prefix and buff still fail", () => {
+    Setup(); var p=Main.player[0]; p.width=20; p.height=42;
+    p.HeldItem=new Item {type=96,prefix=0,useTime=32,useAnimation=32,useStyle=5,shoot=10,noMelee=true,useAmmo=97,scale=1};
+    p.armor=new[]{92,83,79,54,159,2423,3097,857,0,0,0,0,0,0,0,0,0,0,0,0}.Select(t=>new Item{type=t,prefix=0}).ToArray();
+    p.miscEquips=Enumerable.Range(0,5).Select(_=>new Item{type=0}).ToArray(); p.buffType=new int[44];
+    system.Mod.ProfileJson=File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"weapon-profile.json"));
+    var s=new AimWeaponSource(); s.Load(system.Mod); var r=s.Capture(out _);
+    Check(r.Weapon.Valid && r.ProfileMatches);
+    p.armor[3].prefix=1; Check(!s.Capture(out _).ProfileMatches); p.armor[3].prefix=0;
+    p.buffType[0]=1; Check(!s.Capture(out _).ProfileMatches);
 });
 Console.WriteLine($"Passed {passed} groups. Synthetic inputs/stubs, not game acceptance.");

@@ -58,4 +58,66 @@ Arm(); a.Submit(World(),1,true,1);
 bool wrote=false;
 a.Tick(out _,out _, (x,j)=> { Check(Field(a.Info("s"),"state")=="received", "application ACK follows write"); wrote=x==1 && j; });
 Check(wrote && Field(a.Info("s"),"state")=="applied","application publication");
+var episode = new TerrariaRLBridge.Training.BossEpisode();
+Check(!episode.Active && !episode.Advance(false, true, false), "arena defaults off");
+episode.Arm(2); episode.Begin(); episode.Begin();
+Check(episode.Round == 1, "arena cannot double begin");
+Check(!episode.Advance(false, false, true), "arena alive before deadline");
+Check(episode.Advance(false, false, true) && episode.Result == "timeout" && episode.Reward == -1, "arena timeout");
+Check(!episode.Advance(true, true, false) && episode.Losses == 1, "arena terminal exactly once");
+episode.Begin(); episode.Advance(false, true, false);
+Check(episode.Wins == 1 && episode.TotalReward == 0, "arena verified victory rewards");
+episode.Begin(); episode.Advance(true, true, false);
+Check(episode.Result == "death" && episode.Wins == 1, "arena death wins simultaneous tie");
+episode.Begin(); episode.Advance(false, false, false);
+Check(episode.Result == "despawn" && episode.Wins == 1, "arena disappearance is not victory");
+episode.Stop("emergency_stop"); int rounds = episode.Round; episode.Begin();
+Check(!episode.Active && episode.Round == rounds, "arena stop cannot restart");
+long generation = a.Revocation; a.Disable("disconnected"); a.Enable();
+Check(a.Revocation != generation, "arena sees revocation even after reauthorization");
+Arm(); a.Submit(World(), 1, false, 5); a.CancelPending("arena_reset");
+Check(a.Enabled && !a.Tick(out _, out _), "arena reset cancels old input without granting authority");
+p.Player.dead = true;
+Check(p.CanArenaUpdate() && !p.CanRemoteControl(), "arena can reset dead player without remote death bypass");
+TMain.hasFocus = false;
+Check(!p.CanArenaUpdate(), "arena death does not bypass focus safety");
+p.Player.dead = false; TMain.hasFocus = true;
+var trainee = new Terraria.Player { ConsumedLifeCrystals = 15, ConsumedLifeFruit = 20,
+    ConsumedManaCrystals = 9, statLife = 470, statMana = 180 };
+trainee.inventory[30].SetDefaults(9999); trainee.miscEquips[0].SetDefaults(9999);
+TerrariaRLBridge.Training.BossLoadout.Apply(trainee);
+Check(trainee.statLife == 100 && trainee.statLifeMax == 100 && trainee.statLifeMax2 == 100 &&
+      trainee.statMana == 20 && trainee.statManaMax == 20 && trainee.statManaMax2 == 20,
+      "musket reset normalizes upgraded player to 100 life and 20 mana");
+Terraria.ModLoader.PlayerLoader.ResetMaxStatsToVanilla(trainee);
+Check(trainee.statLifeMax == 100 && trainee.statManaMax == 20,
+      "musket reset clears permanent upgrade sources");
+Check(trainee.inventory[0].type == Terraria.ID.ItemID.Musket && trainee.inventory[54].stack == 999 &&
+      trainee.inventory[54].type == Terraria.ID.ItemID.MusketBall && trainee.armor[0].type == Terraria.ID.ItemID.GoldHelmet &&
+      trainee.inventory[30].type == 0 && trainee.miscEquips[0].type == 0,
+      "musket preset replaces old equipment and ammo");
+trainee.statLife = 1; trainee.statMana = 0; trainee.inventory[54].stack = 5;
+TerrariaRLBridge.Training.BossLoadout.Apply(trainee);
+Check(trainee.statLife == 100 && trainee.statMana == 20 && trainee.inventory[54].stack == 999 &&
+      trainee.inventory.Count(item => item.type == Terraria.ID.ItemID.Musket) == 1 &&
+      trainee.inventory.Count(item => item.type != 0) == 2, "musket repeated reset refills without accumulation");
+Check(trainee.armor.Take(8).Select(i=>i.type).SequenceEqual(new[]{92,83,79,54,159,2423,3097,857}) &&
+      trainee.armor.All(i=>i.prefix==0) && trainee.inventory[0].prefix==0, "fixed armor and five unprefixed movement accessories");
+trainee.armor[3].prefix=4; trainee.armor[7].TurnToAir(); TerrariaRLBridge.Training.BossLoadout.Apply(trainee);
+Check(trainee.armor.Count(i=>i.type!=0)==8 && trainee.armor[3].prefix==0 && trainee.armor[7].type==857,
+      "round reset restores missing accessories and removes prefixes without accumulation");
+foreach(var cause in new[]{"death","timeout","victory","emergency_stop"}) {
+ var registry=new TerrariaRLBridge.Training.ArenaNpcRegistry();
+ var slime=new Terraria.NPC{whoAmI=1}; var existing=new Terraria.NPC{whoAmI=2}; var town=new Terraria.NPC{whoAmI=3,townNPC=true};
+ registry.Spawned(slime,true); registry.Spawned(town,true);
+ slime.Globals=new(); // 原生 NewNPC 后 SetDefaults 的 GlobalNPC 重建模式。
+ Check(registry.Contains(slime),"ownership survives GlobalNPC recreation "+cause);
+ registry.Cleanup(new[]{slime,existing,town});
+ Check(!slime.active && existing.active && town.active && !registry.Contains(slime),"cleanup isolated "+cause);
+}
+var slots=new TerrariaRLBridge.Training.ArenaNpcRegistry(); var oldNpc=new Terraria.NPC{whoAmI=4};
+slots.Spawned(oldNpc,true); var replacement=new Terraria.NPC{whoAmI=4};
+Check(!slots.Contains(replacement),"slot reuse does not inherit ownership");
+slots.Spawned(replacement,false); slots.Cleanup(new[]{replacement});
+Check(replacement.active,"nontraining spawn preserved");
 Console.WriteLine($"TOTAL {count} passed, 0 failed, 0 skipped");

@@ -15,7 +15,7 @@
     "equipment_signature": "equipment-v1:26E42BFA2A1CB5C17DF5740C40D313CB2D62104EC770CDA596F44917F9740199"
   },
   "musket": {
-    "profile_id": "P02-T04-musket-test1-v1",
+    "profile_id": "P04-T05-musket-mobility-v4",
     "weapon_type": 96,
     "weapon_prefix": 0,
     "attack_mode": "projectile",
@@ -27,7 +27,7 @@
     "range_verified": false,
     "base_use_ticks": 32,
     "base_animation_ticks": 32,
-    "equipment_signature": "equipment-v1:26E42BFA2A1CB5C17DF5740C40D313CB2D62104EC770CDA596F44917F9740199"
+    "equipment_signature": "equipment-v1:755DD251C0EFD33A1A652FB19DCAA08EEF4FEE14F865A8F98AC68DAB5AA9B728"
   },
   "undertaker": {
     "profile_id": "P02-T04-undertaker-test1-v2",

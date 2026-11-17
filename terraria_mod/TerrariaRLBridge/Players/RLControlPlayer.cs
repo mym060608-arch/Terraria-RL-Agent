@@ -16,6 +16,7 @@ namespace TerrariaRLBridge.Players
         private RemoteActions Remote => ModContent.GetInstance<BridgeSystem>().Actions;
         public bool AutoActive => mode != MoveMode.None;
         public bool CanRemoteControl() => CanControl() && !AutoActive;
+        public bool CanArenaUpdate() => CanControl(allowDead: true) && !AutoActive;
         public void ReleaseRemote()
         {
             if (!remoteWritten) return;
@@ -23,9 +24,9 @@ namespace TerrariaRLBridge.Players
             remoteWritten = false;
         }
 
-		private bool CanControl() =>
+		private bool CanControl(bool allowDead = false) =>
 			Main.netMode == NetmodeID.SinglePlayer && Player.whoAmI == Main.myPlayer &&
-			Player.active && !Player.dead && !Player.ghost && Main.hasFocus &&
+			Player.active && (allowDead || !Player.dead) && !Player.ghost && Main.hasFocus &&
 			!Main.gameMenu && !Main.gamePaused && !Main.ingameOptionsWindow &&
 			!Main.inFancyUI && !Main.mapFullscreen && !Main.playerInventory &&
 			!Main.drawingPlayerChat && !Main.editSign && !Main.editChest &&

@@ -11,6 +11,12 @@ public sealed class RemoteActions
     private string world = Guid.NewGuid().ToString("N");
     private bool enabled, safe;
     private long nextId, id;
+    private long revocation;
+    public long Revocation { get { lock (gate) return revocation; } }
+    private object arenaStatus = new { schema = "boss-arena-1", phase = "stopped" };
+    public void PublishArena(object status) { lock (gate) arenaStatus = status; }
+    public object ArenaInfo() { lock (gate) return new { state = "idle", arena = arenaStatus }; }
+    public void CancelPending(string why) { lock (gate) Cancel(why); }
     private int move, remaining, applied;
     private bool jump;
     private double deadline, heartbeat;
@@ -19,7 +25,7 @@ public sealed class RemoteActions
     public bool Enabled { get { lock (gate) return enabled; } }
     private bool Busy => state == "received" || state == "applied";
     private void Cancel(string why) { if (Busy) { state = "cancelled"; reason = why; remaining = 0; } }
-    public void Disable(string why) { lock (gate) { enabled = false; safe = false; Cancel(why); } }
+    public void Disable(string why) { lock (gate) { revocation++; enabled = false; safe = false; Cancel(why); } }
     public void NewWorld() { lock (gate) { Disable("world_changed"); world = Guid.NewGuid().ToString("N"); } }
     public void Enable() { lock (gate) { Cancel("reauthorized"); enabled = true; safe = false; } }
     public void Safety(bool canControl) { lock (gate) { safe = canControl; heartbeat = clock(); if (!safe) Cancel("unsafe_context"); Expire(); } }
