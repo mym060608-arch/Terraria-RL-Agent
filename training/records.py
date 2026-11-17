@@ -100,6 +100,7 @@ class RecordedEnv(gym.Wrapper):
         self.episode_id = uuid.uuid4().hex
         self.started = now()
         self.steps, self.reward, self.progress = 0, 0.0, 0.0
+        self.action_counts = {str(a): 0 for a in range(3)}
         self.window.clear()
         self.last_summary = None
         self.active = True
@@ -121,6 +122,7 @@ class RecordedEnv(gym.Wrapper):
             self.interrupt(str(exc))
             raise
         self.steps += 1
+        self.action_counts[str(int(action))] += 1
         self.reward += float(reward)
         self.last_summary = summary(obs, info)
         self.progress = max(self.progress, self.last_summary["best_progress"])
@@ -149,6 +151,7 @@ class RecordedEnv(gym.Wrapper):
                "config_fingerprint": self.config.fingerprint(), "task": "movement-generalization-1",
                "observation": "policy-observation-1", "started": self.started, "ended": now(),
                "steps": self.steps, "reward": self.reward, "max_progress": self.progress,
+               "action_counts": dict(self.action_counts),
                "reason": reason, "complete": complete, "terminated": terminated, "truncated": truncated,
                "checkpoint": self.store.checkpoint, "last_observed": self.last_summary}
         self.store.append("metrics/episodes", row)

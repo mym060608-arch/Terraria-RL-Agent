@@ -360,7 +360,7 @@ def main():
     import sys
     from pathlib import Path
     from .toolkit_config import load
-    from .session import dependencies, checkpoint_metadata
+    from .session import dependencies, load_checkpoint
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="training/configs/ppo-offline.json")
     parser.add_argument("--checkpoint")
@@ -371,7 +371,7 @@ def main():
         config = load(args.config)
         report = preflight_synthetic(config.validate()).to_dict()
         if args.checkpoint:
-            checkpoint_metadata(args.checkpoint, config)
+            load_checkpoint(args.checkpoint, config)
         deps = dependencies()
         output = Path(config.output_dir)
         ancestor = output.resolve()

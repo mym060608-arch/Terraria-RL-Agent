@@ -84,7 +84,40 @@ def checkpoint_metadata(path, config=None):
         raise ValueError("checkpoint contract/config incompatible")
     if meta["dependencies"] != dependencies():
         raise ValueError("checkpoint dependency versions differ; install recorded versions")
+    if config is not None and saved.validate().seed != config.validate().seed:
+        raise ValueError("checkpoint seed incompatible")
     return path, meta
+
+
+def load_checkpoint(path, config, model_class=None):
+    """离线验证完整 ZIP 后才允许建立游戏连接；仅加载可信本地产物。"""
+    path, meta = checkpoint_metadata(path, config)
+    with zipfile.ZipFile(path) as archive:
+        required = {"data", "policy.pth", "policy.optimizer.pth", "rng.json"}
+        if not required.issubset(archive.namelist()) or archive.testzip() is not None:
+            raise ValueError("incomplete or corrupt checkpoint")
+    model = (model_class or require_framework()).load(path, device=config.device, force_reset=True)
+    if (type(meta.get("timesteps")) is not int or model.num_timesteps != meta["timesteps"]
+            or model.num_timesteps < 0 or model.num_timesteps % config.n_steps
+            or model._n_updates != model.num_timesteps // config.n_steps * config.n_epochs
+            or model.n_envs != 1 or model.seed != config.validate().seed
+            or model.observation_space.shape != (3493,) or model.action_space.n != 3):
+        raise ValueError("checkpoint counters/space/seed incompatible")
+    for key in ("n_steps", "batch_size", "n_epochs", "gamma", "gae_lambda", "ent_coef", "learning_rate"):
+        if getattr(model, key) != getattr(config, key):
+            raise ValueError("checkpoint PPO parameters incompatible: " + key)
+    if model.clip_range(1.0) != config.clip_range:
+        raise ValueError("checkpoint clip_range incompatible")
+    import torch
+    tensors = list(model.policy.state_dict().values())
+    optimizer = model.policy.optimizer.state_dict()
+    if model._n_updates and not optimizer["state"]:
+        raise ValueError("missing optimizer state")
+    tensors += [v for state in optimizer["state"].values() for v in state.values() if torch.is_tensor(v)]
+    if any(not torch.isfinite(t).all() for t in tensors):
+        raise ValueError("nonfinite checkpoint state")
+    restore_rng(path)
+    return model
 
 
 def save_checkpoint(model, config, store, *, best=False):
@@ -172,16 +205,18 @@ def run(config, checkpoint=None):
 
     state = {"last": 0, "best": float("-inf"), "logged_episodes": 0}
     try:
-        await_authorization(env.unwrapped, config)
         kwargs = {k: getattr(config, k) for k in ("learning_rate", "n_steps", "batch_size", "n_epochs", "gamma", "gae_lambda", "clip_range", "ent_coef", "device")}
         if source:
-            model = SessionPPO.load(source, env=env, device=config.device, force_reset=True)
+            model = load_checkpoint(source, config, SessionPPO)
+            model.set_env(env, force_reset=True)
             model.tensorboard_log = str(store.root / "tensorboard")
-            restore_rng(source)
         else:
             model = SessionPPO("MlpPolicy", env, **kwargs, seed=config.validate().seed,
                                tensorboard_log=str(store.root / "tensorboard"), verbose=1)
         state["last"] = model.num_timesteps
+        atomic_json(store.root / "session-start.json", {"timesteps": model.num_timesteps,
+                    "n_updates": model._n_updates, "additional_budget": config.total_timesteps})
+        await_authorization(env.unwrapped, config)
         save_checkpoint(model, config, store)
         model.learn(total_timesteps=config.total_timesteps, reset_num_timesteps=source is None,
                     log_interval=1)

@@ -47,6 +47,10 @@ class TrainConfig:
                 raise ValueError(key + " must be a positive integer")
         if self.n_steps < 2 or self.batch_size < 2 or self.n_steps % self.batch_size:
             raise ValueError("n_steps must be divisible by batch_size; both >= 2")
+        if self.total_timesteps % self.n_steps or self.checkpoint_interval % self.n_steps:
+            raise ValueError("budget and checkpoint_interval must be multiples of n_steps")
+        if self.backend == "game" and (self.device != "cpu" or self.total_timesteps > 4096):
+            raise ValueError("game training requires CPU and at most 4096 additional steps")
         for key in ("learning_rate", "gamma", "gae_lambda", "clip_range", "ent_coef"):
             v = getattr(self, key)
             if type(v) not in (int, float) or not math.isfinite(v):

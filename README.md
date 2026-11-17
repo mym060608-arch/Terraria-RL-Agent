@@ -2,26 +2,19 @@
 
 ## 基于深度强化学习的《泰拉瑞亚》游戏智能体设计与实现
 
-## P04-T01 工具包快速开始
+## 当前训练状态与离线入口
 
-已提供单实例 PPO 训练、恢复、评估和本地数据记录入口，**等待人工验收**。当前已验证合成环境与日志链路；本机未安装 PyTorch/SB3/TensorBoard，真实 PPO 参数更新、保存/恢复 smoke 尚未执行，未验证新克隆跨机器安装。当前动作仅停止、左移、右移，跳跃/攻击等仍是未来目标。
+P04-T02 已由负责人确认真实 PPO smoke：CPU、单环境、16 steps、一次优化、参数更新及 ZIP 保存重载成功。D1–D5 游戏安全中断未测试，负责人接受该阶段剩余风险。P04-T03 已准备 256-step pilot 与 4096-step extended 配置、恢复完整性检查和离线实验报告，**等待负责人验收，未执行真实 pilot/extended 训练**。当前动作仅停止、左移、右移；策略观测为 3493 维。
 
-在仓库根目录使用 PowerShell（已有 `.venv` 时跳过创建）：
+已有环境使用 `.venv-train`；新克隆的精确 CPU 依赖安装、预算表及人工验收见 [P04-T03 交付文档](docs/phase-04-t03-training-pilot.md)。以下命令均不连接游戏：
 
 ```powershell
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r rl_agent/requirements.txt
-.venv\Scripts\python.exe -m training.preflight
-# 按交付文档安装可选 CPU 训练依赖后：
-.venv\Scripts\python.exe -m training.train --config training/configs/ppo-offline.json
-.venv\Scripts\python.exe -m training.resume --checkpoint runs/<run>/checkpoints/latest.json
-.venv\Scripts\python.exe -m evaluation.evaluate --model runs/<run>/checkpoints/latest.json
-.venv\Scripts\python.exe -m evaluation.report runs/<run>
+.venv-train\Scripts\python.exe -m training.preflight --config training/configs/movement-pilot.json
+.venv-train\Scripts\python.exe -m training.train --config training/configs/ppo-offline.json
+.venv-train\Scripts\python.exe -m evaluation.report runs/<实际实验目录>
 ```
 
-`<run>` 替换为实际输出目录名。真实游戏配置是 `training/configs/movement.json`，仅在负责人验收并另行授权后启动。启动时保持游戏运行，看到 TCP 连接提示后在游戏执行 `/rlbridge enable` 并关闭聊天框；不会自动授权或重连。软重置不复位物理世界，死亡/失焦/急停可能中止训练，需要人工恢复后重新启动。
-
-模型、优化器、指标和死亡记录保存在本地 `runs/`，Git 默认忽略。安装资源需求、参数说明、TensorBoard、版本兼容、数据量控制、常见问题和完整人工验收步骤见 [P04-T01 交付文档](docs/phase-04-t01-training-toolkit.md)。[接力记录](.ai-handoff/P04-T01-status.md)记录实际进度和未验证事项。下文阶段记录保留历史口径，不能代替当前验收。
+`training.resume` 和 `evaluation.evaluate` 对 game 配置会连接游戏，必须由负责人另行决定执行；每次新连接都需重新 `/rlbridge enable`。模型恢复不能恢复游戏世界。模型 ZIP、优化器、JSONL、TensorBoard 与死亡记录均默认写入 Git 忽略的 `runs/`。当前交付和停止点见 [接力记录](.ai-handoff/P04-T03-status.md)，历史记录见 [P04-T02 验收](docs/phase-04-t02-acceptance.md)。
 
 本项目为大学课程设计，旨在研究深度强化学习算法在真实二维游戏环境中的应用。项目以《泰拉瑞亚》（Terraria）为实验平台，通过 tModLoader 模组获取游戏状态并执行控制指令，利用 Python 构建强化学习训练系统，使智能体逐步学习自主移动、跳跃、躲避敌人攻击等行为。
 
@@ -73,7 +66,7 @@ py -3.13 -m venv .venv
 - [x] Phase 01：项目初始化与游戏模组基础控制（已验收）。
 - [x] Phase 02：游戏状态观测与接口契约（2026-11-15 人工验收通过，待负责人封存）。
 - [ ] Phase 03：通信、远程动作、Gymnasium 环境与 P03-T04 泛化观测改造（P03-T01/T02 已通过人工验收；P03-T03/T04 代码与自动测试完成，游戏内人工验收待执行）。
-- [ ] Phase 04：PPO 基础训练。
+- [ ] Phase 04：P04-T02 真实 smoke 已确认；P04-T03 离线工具交付待人工验收，真实 pilot 未执行。
 - [ ] Phase 05：实验评估与智能体优化。
 - [ ] Phase 06：项目演示与课程答辩。
 
@@ -92,9 +85,9 @@ Phase 02 的 P02-T01～T07 已完成只读观测实现与自动测试，P02-T08 
 
 当前接受的有限范围包括环境安全白名单、两类尖刺投射物、部分由代码常量/适配目录约束的配置及严格装备签名；未支持移动来源不一定使移动组无效。这些限制不代表完整能力已经实现。未核验场景与日志中的内存警告仍保留；“暂未发现异常”不证明不存在缺陷或内存泄漏。
 
-负责人已确认 Phase 02 人工验收通过、P02-T08 已推送，并授权 P03-T01；本任务按 `observation-v1-proposal-3`、44 字段、2755 个 float32 分量接入，不改既有契约。P03-T01 已实现默认关闭的本机只读 TCP 服务与 Python 客户端，11 项 TCP 合成自动测试和 4 项邮箱检查通过，本机程序集引用编译通过。负责人于 2026-11-15 根据两轮游戏测试、TCP 输出及 client.log，确认游戏内编译加载、真实观测传输、2755 维兼容、暂停/失焦保护、世界切换、断线重连/服务启停及 NumPad1/2/3 控制通过验收，测试中未发现卡顿、冻结或崩溃。**P03-T01 在当前任务范围内通过人工验收**；Ctrl+C 断连的 `EndOfStreamException` 根因尚未核查完成，模组重载内存警告仍存在，两项均未修复，作为不阻止本次有限范围验收的待跟踪风险保留。证据口径、协议和操作步骤见 [P03-T01 交付报告](docs/phase-03-t01-tcp-baseline.md)。文档已收尾，Git 提交由负责人执行。Gymnasium、远程动作、奖励、PPO 和 Reset 尚未实现；本次不启动下一任务。历史 Phase 01 报告关于下一阶段 TCP 的表述属于旧计划，当前范围以已批准的分批任务为准。
+负责人已确认 Phase 02 人工验收通过、P02-T08 已推送，并授权 P03-T01；本任务按 `observation-v1-proposal-3`、44 字段、2755 个 float32 分量接入，不改既有契约。P03-T01 已实现默认关闭的本机只读 TCP 服务与 Python 客户端，11 项 TCP 合成自动测试和 4 项邮箱检查通过，本机程序集引用编译通过。负责人于 2026-11-15 根据两轮游戏测试、TCP 输出及 client.log，确认游戏内编译加载、真实观测传输、2755 维兼容、暂停/失焦保护、世界切换、断线重连/服务启停及 NumPad1/2/3 控制通过验收，测试中未发现卡顿、冻结或崩溃。**P03-T01 在当前任务范围内通过人工验收**；Ctrl+C 断连的 `EndOfStreamException` 根因尚未核查完成，模组重载内存警告仍存在，两项均未修复，作为不阻止本次有限范围验收的待跟踪风险保留。证据口径、协议和操作步骤见 [P03-T01 交付报告](docs/phase-03-t01-tcp-baseline.md)。文档已收尾，Git 提交由负责人执行。该 P03-T01 历史节点尚未实现 Gymnasium、远程动作、奖励、PPO 和 Reset；后续进展见本文当前训练状态。历史 Phase 01 报告关于下一阶段 TCP 的表述属于旧计划，当前范围以已批准的分批任务为准。
 
-2026-11-16，**P03-T04 泛化观测与训练环境综合改造**已完成代码与自动测试（A/B/C/D 四批代码改造 + E 批训练接入准备）。新增独立 [Observation V2 契约](docs/phase-03-t04-observation-v2-contract.md)（`observation-v2-1`，3487 维 / 36 字段 / 10 组，不覆盖 V1 的 2755 维）、`observation-quality-1` 质量事实、版本化任务准入 `task-admission-1`（`legacy-v1-1` / `movement-validation-1` / `movement-generalization-1`）与固定 3493 维 `policy-observation-1` 策略输入；固定装备签名改为实验指纹与旧固定配装的可选约束，不再作为通用样本有效性条件。V1 向量与旧 `sample_usable`/`profile_matches`/`capture_fault` 语义、动作 V2 协议、NumPad3 急停、失焦/UI/暂停保护、撤权与身份校验保持不变。自动测试：C# 11 个测试工程全部通过（含新增 ObservationV2.Tests），Python `rl_agent` 151 项、`training` 65 项通过，`training.readiness` 可离线执行；正式模组仅命令行编译（`BuildMod=false`）。**游戏内人工验收未执行，未 Commit / Push / Tag，未启动正式 PPO 训练**；已知限制、兼容性检查、改动清单与负责人验收脚本见 [P03-T04 统一交付报告](docs/phase-03-t04-generalization.md)。`training/` 目前只包含训练前配置/预检查/离线合成验证，不含可运行的真实 PPO 训练（Stable-Baselines3 与 PyTorch 未安装）。
+2026-11-16，**P03-T04 泛化观测与训练环境综合改造**已完成代码与自动测试（A/B/C/D 四批代码改造 + E 批训练接入准备）。新增独立 [Observation V2 契约](docs/phase-03-t04-observation-v2-contract.md)（`observation-v2-1`，3487 维 / 36 字段 / 10 组，不覆盖 V1 的 2755 维）、`observation-quality-1` 质量事实、版本化任务准入 `task-admission-1`（`legacy-v1-1` / `movement-validation-1` / `movement-generalization-1`）与固定 3493 维 `policy-observation-1` 策略输入；固定装备签名改为实验指纹与旧固定配装的可选约束，不再作为通用样本有效性条件。V1 向量与旧 `sample_usable`/`profile_matches`/`capture_fault` 语义、动作 V2 协议、NumPad3 急停、失焦/UI/暂停保护、撤权与身份校验保持不变。自动测试：C# 11 个测试工程全部通过（含新增 ObservationV2.Tests），Python `rl_agent` 151 项、`training` 65 项通过，`training.readiness` 可离线执行；正式模组仅命令行编译（`BuildMod=false`）。**游戏内人工验收未执行，未 Commit / Push / Tag，未启动正式 PPO 训练**；已知限制、兼容性检查、改动清单与负责人验收脚本见 [P03-T04 统一交付报告](docs/phase-03-t04-generalization.md)。此为 P03-T04 历史交付记录；当前已安装 CPU 训练栈并完成 P04-T02 真实 smoke，见本文当前训练状态。
 
 ## 七、AI 辅助开发说明
 
