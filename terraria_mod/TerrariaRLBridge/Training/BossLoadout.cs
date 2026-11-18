@@ -6,7 +6,7 @@ namespace TerrariaRLBridge.Training;
 
 public sealed record BossWeaponPreset(string Id, int WeaponType, int AmmoType, int AmmoCount);
 
-// 预设集中定义便于后续扩展；本阶段固定火枪，不增加命令或 TCP 参数。
+// 两种枪械共用原生弹药与瞄准动作。
 public static class BossLoadout
 {
     public const int Life = 100, Mana = 20;
@@ -15,7 +15,7 @@ public static class BossLoadout
     public static readonly BossWeaponPreset IceBlade = new("ice_blade", ItemID.IceBlade, ItemID.None, 0);
     public static BossWeaponPreset Current => Musket;
 
-    public static void Apply(Player player)
+    public static void Apply(Player player, BossWeaponPreset selected = null)
     {
         // 清零永久增益来源，通过原生 API 重算，避免下一帧恢复角色原来的上限。
         player.ConsumedLifeCrystals = player.ConsumedLifeFruit = player.ConsumedManaCrystals = 0;
@@ -29,7 +29,7 @@ public static class BossLoadout
         foreach (var item in player.dye) item.TurnToAir();
         foreach (var item in player.miscEquips) item.TurnToAir();
         foreach (var item in player.miscDyes) item.TurnToAir();
-        var preset = Current;
+        var preset = selected ?? Current;
         player.inventory[0].SetDefaults(preset.WeaponType);
         if (preset.AmmoType != ItemID.None)
         {

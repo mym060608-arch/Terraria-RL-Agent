@@ -88,7 +88,9 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(service.latest(), path)
 
     def test_single_worker_pause_and_stop(self):
-        service = TrainingService()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        service = TrainingService(temporary.name)
         done = threading.Event()
         with patch.object(service, 'train', side_effect=lambda *args: done.wait(2)):
             service.request(dict(command='new', steps=256))

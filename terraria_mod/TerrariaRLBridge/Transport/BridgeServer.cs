@@ -64,6 +64,7 @@ public sealed class BridgeServer : IDisposable
                     await ServeAsync(client.GetStream());
                 }
                 catch (OperationCanceledException) { log("[P03-T01] timeout_or_stop"); }
+                catch (EndOfStreamException) { log("[P03-T01] peer_disconnected"); }
                 catch (IOException) { log("[P03-T01] peer_disconnected"); }
                 catch (SocketException) { log("[P03-T01] connection_error"); }
                 actions.Disable("disconnected");
@@ -85,6 +86,7 @@ public sealed class BridgeServer : IDisposable
             try
             {
                 byte[] request = await BridgeProtocol.ReadAsync(stream, deadline.Token);
+                if (request == null) return; // 对端正常关闭
                 id = BinaryPrimitives.ReadUInt32BigEndian(request.AsSpan(2));
                 if (request[0] == 2 && request[1] >= 10)
                 {

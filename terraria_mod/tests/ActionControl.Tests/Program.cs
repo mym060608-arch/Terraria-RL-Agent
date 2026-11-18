@@ -167,4 +167,14 @@ slots.Spawned(oldNpc,true); var replacement=new Terraria.NPC{whoAmI=4};
 Check(!slots.Contains(replacement),"slot reuse does not inherit ownership");
 slots.Spawned(replacement,false); slots.Cleanup(new[]{replacement});
 Check(replacement.active,"nontraining spawn preserved");
+// T08：第二套枪械每轮重置，不影响默认火枪路径。
+TerrariaRLBridge.Training.BossLoadout.Apply(trainee, TerrariaRLBridge.Training.BossLoadout.Undertaker);
+Check(trainee.inventory[0].type == Terraria.ID.ItemID.TheUndertaker && trainee.inventory[54].stack == 999,
+    "undertaker preset equips weapon and bullets");
+trainee.inventory[54].stack = 0; trainee.statLife = 1; trainee.armor[3].TurnToAir();
+TerrariaRLBridge.Training.BossLoadout.Apply(trainee, TerrariaRLBridge.Training.BossLoadout.Undertaker);
+Check(trainee.statLife == 100 && trainee.inventory[54].stack == 999 && trainee.armor[3].type == Terraria.ID.ItemID.HermesBoots &&
+    trainee.inventory.Count(i => i.type != 0) == 2, "undertaker reset restores health ammo accessories without accumulation");
+TerrariaRLBridge.Training.BossLoadout.Apply(trainee);
+Check(trainee.inventory[0].type == Terraria.ID.ItemID.Musket, "default arena still uses musket");
 Console.WriteLine($"TOTAL {count} passed, 0 failed, 0 skipped");

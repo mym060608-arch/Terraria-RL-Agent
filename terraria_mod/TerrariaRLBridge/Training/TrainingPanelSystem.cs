@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -21,12 +22,24 @@ using TerrariaRLBridge.Transport;
 
 namespace TerrariaRLBridge.Training;
 
-public sealed class TrainingPanelSystem : ModSystem
+public sealed partial class TrainingPanelSystem : ModSystem
 {
     private ModKeybind key;
     private UserInterface ui;
     private UIState state;
-    private UIText statusText, settingsText, messageText;
+    private UIText statusText, settingsText, messageText, archiveText;
+    private UIElement newTab, archiveTab, statusTab;
+    private TrainingTextInput nameInput, filterInput;
+    private readonly List<JsonElement> archives = new();
+    private string selectedId, activeId, loadoutId = "musket";
+    private string activeLoadout = "musket", activeBoss = "king_slime";
+    private int activeSeconds = 30;
+    private bool refreshArchives = true;
+    private readonly PanelIntentQueue intents = new();
+    private DateTime noticeUntil;
+    private void Notice(string text) { message=text; noticeUntil=DateTime.UtcNow.AddSeconds(8); }
+    private void ShowTab(UIElement tab) { TrainingTextInput.Active?.Blur(); newTab.Remove(); archiveTab.Remove(); statusTab.Remove(); detailTab?.Remove(); renameTab?.Remove(); content.Append(tab); }
+    private UIElement content;
     private Task<JsonElement> pending;
     private DateTime nextPoll;
     private string status = "unknown", message = "等待连接本地 Python 服务";
@@ -79,44 +92,37 @@ public sealed class TrainingPanelSystem : ModSystem
         Mod.Logger.Info("[TrainingControl] update_hook_ready");
     }
 
-    public override void PostSetupContent()
-    {
-        if (Main.dedServ) return;
-        ui = new UserInterface(); state = new UIState();
-        var panel = new UIPanel();
-        panel.Left.Set(30, 0); panel.Top.Set(100, 0);
-        panel.Width.Set(650, 0); panel.Height.Set(440, 0);
-        state.Append(panel);
-        void Label(UIText text, float top) { text.Top.Set(top, 0); panel.Append(text); }
-        Label(new UIText("Terraria RL · 本地 PPO 训练"), 4);
-        Label(new UIText("仅 RLTraining 软核角色 / 专用世界；开始会替换装备与属性", .8f), 38);
-        settingsText = new UIText(""); Label(settingsText, 75);
-        void Button(string title, int x, int y, Action action, int width = 190) {
-            var button = new UITextPanel<string>(title, .8f);
-            button.Left.Set(x, 0); button.Top.Set(y, 0);
-            button.Width.Set(width, 0); button.Height.Set(34, 0);
-            button.OnLeftClick += (_, _) => action(); panel.Append(button);
-        }
-        Button("步数 -1000", 0, 105, () => steps = Math.Max(256, steps - 1000));
-        Button("步数 +1000", 205, 105, () => steps = Math.Min(10000000, steps + 1000));
-        Button("256 步短训设置", 410, 105, () => steps = 256);
-        Button("回合 10/20/30/60 秒", 0, 150, () => seconds = seconds == 10 ? 20 : seconds == 20 ? 30 : seconds == 30 ? 60 : 10, 280);
-        Button("恢复默认设置", 305, 150, () => { steps = 10000; seconds = 30; }, 295);
-        Button("开始新训练", 0, 195, () => Start("new"));
-        Button("继续最近模型", 205, 195, () => Start("resume"));
-        Button("关闭面板", 410, 195, () => visible = false);
-        Button("暂停并保存", 0, 240, () => Halt("pause"));
-        Button("继续训练", 205, 240, () => Start("resume"));
-        Button("停止并保存", 410, 240, () => Halt("stop"));
-        statusText = new UIText("", .8f); Label(statusText, 295);
-        messageText = new UIText("", .7f); Label(messageText, 330);
-        Label(new UIText("暂停 = 安全停止后续训；未完成 rollout 不恢复。NumPad3 急停", .75f), 385);
-        state.Activate(); ui.SetState(state);
-    }
+    public override void PostSetupContent() { if (!Main.dedServ) BuildPanel(); }
 
-    private void Start(string command)
+    private string StartReason(string command, string id, bool current=false) =>
+        intents.Pending!=null || queuedStop!=null ? "操作已排队，请稍候" :
+        TrainingPanelLogic.StartReason(status,owned,pending!=null ? pendingCommand : null,command,id,archives,current);
+    private void QueueStart(string command, string id=null, bool current=false, string name=null) {
+        string reason=StartReason(command,id,current);
+        if(reason!=null) { Notice(reason); return; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current))) { Notice("已有操作排队"); return; }
+        TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
+    }
+    private bool QueueEdit(string command,string id,string name="") {
+        if(BusyReason()!=null) { Notice(BusyReason()); return false; }
+        if(string.IsNullOrEmpty(id)) { Notice("请选择档案"); return false; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name))) { Notice("已有请求排队"); return false; }
+        Notice("正在处理" + (command=="rename" ? "重命名" : "收藏"));
+        return true;
+    }
+    private void ExecuteIntent(PanelIntent intent) {
+        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name);
+        else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
+        else {
+            Notice(BusyReason());
+            // 排队期间状态变化导致请求被丢弃时，回滚已提前显示到列表的收藏状态。
+            if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
+        }
+    }
+    private void Start(string command, string archiveId, bool current, string archiveName)
     {
-        if (pending != null || owned || status is "connecting" or "awaiting_authorization" or "saving") return;
+        string blocked=StartReason(command,archiveId,current);
+        if(blocked!=null) { Notice(blocked); return; }
         if (!hookReady || !inputHookReady) { message = "hook_unavailable：当前版本无法安装后台更新 Hook"; Mod.Logger.Error(message); return; }
         if (Main.netMode != NetmodeID.SinglePlayer || !ModContent.GetInstance<TrainingWorldSystem>().IsTrainingWorld ||
             Main.LocalPlayer.name != "RLTraining" || Main.LocalPlayer.difficulty != 0)
@@ -128,13 +134,16 @@ public sealed class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command);
+            Send(command,archiveId:archiveId,archiveName:archiveName);
+            ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
 
     private void Halt(string command, string reason = null)
     {
         // 若状态请求在途，排队到其完成后发送，避免吞掉停止按钮。
+        intents.Clear();
+        Notice(command == "pause" ? "正在暂停并保存，请稍候" : "正在停止并保存，请稍候");
         queuedStop = command;
         queuedReason ??= reason ?? (command == "pause" ? "user_pause" : "user_stop");
         Mod.Logger.Info($"[TrainingControl] stop_requested command={command} reason={queuedReason}");
@@ -145,18 +154,19 @@ public sealed class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null)
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null)
     {
         pendingCommand = command;
-        pending = Request(command, steps, seconds, reason);
+        pending = Request(new { command, steps, seconds, reason, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
-    private static async Task<JsonElement> Request(string command, int steps, int seconds, string reason)
+    private static async Task<JsonElement> Request(object payload)
     {
-        using var deadline = new CancellationTokenSource(2000);
+        string requestCommand = JsonSerializer.SerializeToElement(payload).GetProperty("command").GetString();
+        using var deadline = new CancellationTokenSource(requestCommand is "archives" or "resume" or "branch" ? 30000 : 2000);
         using var client = new TcpClient();
         await client.ConnectAsync("127.0.0.1", 7779, deadline.Token);
         using var stream = client.GetStream();
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { command, steps, seconds, reason }) + "\n");
+        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
         await stream.WriteAsync(bytes, deadline.Token);
         using var reader = new StreamReader(stream);
         string line = await reader.ReadLineAsync(deadline.Token);
@@ -181,36 +191,60 @@ public sealed class TrainingPanelSystem : ModSystem
             windowState = currentWindow;
         }
         lastInput = Stopwatch.GetTimestamp();
-        if (key.JustPressed && !Main.gameMenu) visible = !visible;
+        TrainingTextInput.BlockGameInput();
+        if (key.JustPressed && !Main.gameMenu && TrainingTextInput.Active==null) visible = !visible;
         if (TerrariaRLBridge.StopAutoMove?.JustPressed == true && owned) Halt("stop", "emergency_stop");
         if (pending?.IsCompleted == true) {
             try {
                 var data = pending.GetAwaiter().GetResult();
+                if (data.TryGetProperty("archives", out var list)) {
+                    archives.Clear(); archives.AddRange(list.EnumerateArray().Select(a => a.Clone()));
+                    listDirty=true;
+                }
+                if (data.TryGetProperty("archive_id", out var id)) activeId = id.GetString();
+                if (data.TryGetProperty("config", out var cfg)) {
+                    activeSeconds = cfg.GetProperty("seconds").GetInt32();
+                    activeLoadout = cfg.GetProperty("loadout_id").GetString();
+                    activeBoss = cfg.GetProperty("boss_id").GetString();
+                }
+                string previousState=status;
                 status = data.GetProperty("state").GetString();
-                message = data.GetProperty("error").GetString();
-                if (string.IsNullOrEmpty(message) && data.TryGetProperty("reason", out var cause)) message = cause.GetString();
+                string error=TrainingPanelLogic.Text(data,"error");
+                if(!string.IsNullOrEmpty(error)) {
+                    Notice(error);
+                    if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
+                }
+                else if(pendingCommand is "rename" or "favorite") {
+                    Notice(pendingCommand=="rename" ? "重命名成功" : "收藏状态已更新");
+                    if(pendingCommand=="rename") ShowTab(archiveTab);
+                } else if(pendingCommand is "new" or "resume" or "branch") Notice("训练请求已接受，正在连接游戏");
+                else if(DateTime.UtcNow>noticeUntil) message=TrainingPanelLogic.Text(data,"reason");
+                if(previousState!=status && status is "paused" or "stopped" or "completed" or "error") { refreshArchives=true; listDirty=true; }
+
                 if (pendingCommand is "pause" or "stop") {
                     ModContent.GetInstance<BossArenaSystem>().Stop(pendingCommand);
                     ModContent.GetInstance<BridgeSystem>().Actions.Disable(pendingCommand);
                     Restore();
                 }
                 if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"服务已连接 · {status}\n步数 {count}   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n服务已连接 · {TrainingPanelLogic.StateName(status)}\n步数 {count}   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();
-                    string result = ModContent.GetInstance<BossArenaSystem>().Start(seconds, true);
+                    string result = ModContent.GetInstance<BossArenaSystem>().Start(activeSeconds, true, activeLoadout, activeBoss);
                     if (!result.StartsWith("armed_")) { message = result; Halt("stop"); }
                     else { authorized = true; Main.autoPause = false; Main.instance.InactiveSleepTime = TimeSpan.Zero; }
                 }
                 if (status is "completed" or "stopped" or "paused" or "error" or "rejected") {
                     if (owned) {
+                        refreshArchives = true;
                         Mod.Logger.Info($"[TrainingControl] service_terminal state={status} reason={message}");
                         ModContent.GetInstance<BossArenaSystem>().Stop("service_" + status); Restore();
                     }
                 }
             } catch (Exception ex) {
-                status = "offline"; message = "服务不可用：" + ex.Message;
+                status = "offline"; Notice("服务不可用：" + ex.Message); intents.Clear();
+                if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
                 statusText.SetText("Python 服务未连接");
                 Mod.Logger.Warn("[TrainingControl] control_channel_disconnected " + ex);
                 if (owned) {
@@ -223,13 +257,18 @@ public sealed class TrainingPanelSystem : ModSystem
         if (owned && authorized && queuedStop == null && pendingCommand is not ("stop" or "pause") && !ModContent.GetInstance<BossArenaSystem>().Active)
             Halt("stop", "arena_" + ModContent.GetInstance<BossArenaSystem>().Episode.Result);
         if (pending == null && queuedStop != null) { Send(queuedStop, queuedReason); queuedStop = queuedReason = null; }
-        else if (!Main.gameMenu && pending == null && DateTime.UtcNow >= nextPoll) Send("status");
+        else if (!Main.gameMenu && pending == null && intents.Pending != null) ExecuteIntent(intents.Take());
+        else if (!Main.gameMenu && pending == null && DateTime.UtcNow >= nextPoll) {
+            if (refreshArchives && !owned && !TrainingPanelLogic.Busy(status)) { refreshArchives = false; Send("archives"); }
+            else Send("status");
+        }
     }
     public override void UpdateUI(GameTime gameTime)
     {
         if (!visible || Main.gameMenu || ui == null) return;
-        settingsText.SetText($"训练步数：{steps}   回合时间：{seconds} 秒（游戏时间）");
-        messageText.SetText(message?.Length > 90 ? message[..90] : message ?? "");
+        EnsureLayout();
+        UpdateChrome();
+        UpdateArchiveView();
         ui.Update(gameTime);
         if (state.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
     }
@@ -237,10 +276,15 @@ public sealed class TrainingPanelSystem : ModSystem
     {
         int index = layers.FindIndex(l => l.Name == "Vanilla: Mouse Text");
         if (index >= 0) layers.Insert(index, new LegacyGameInterfaceLayer("RL: Training", () => {
-            if (visible && !Main.gameMenu) ui?.Draw(Main.spriteBatch, new GameTime());
+            if (visible && !Main.gameMenu) {
+                ArchiveRow.BeginTooltipFrame();
+                ui?.Draw(Main.spriteBatch, new GameTime());
+                TrainingTextInput.DrawCandidates();
+                ArchiveRow.DrawTooltip();
+            }
             return true;
         }, InterfaceScaleType.UI));
     }
-    public override void OnWorldUnload() { if (owned) Halt("stop", "world_unloaded"); Restore(); visible = false; }
-    public override void Unload() { Restore(); Players.RLControlPlayer.BackgroundPermission = () => false; IL_Main.DoUpdate -= AllowBackground; IL_Player.Update -= BackgroundControls; ui = null; key = null; }
+    public override void OnWorldUnload() { if (owned) Halt("stop", "world_unloaded"); Restore(); TrainingTextInput.Active?.Blur(); intents.Clear(); visible = false; }
+    public override void Unload() { TrainingTextInput.Active?.Blur(); Restore(); Players.RLControlPlayer.BackgroundPermission = () => false; IL_Main.DoUpdate -= AllowBackground; IL_Player.Update -= BackgroundControls; ui = null; key = null; }
 }

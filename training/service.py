@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import gc
 import logging
 import os
 from pathlib import Path
@@ -10,12 +11,17 @@ import threading
 import time
 from datetime import datetime
 
+from training.archives import Archives, config, now
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TrainingService:
     def __init__(self, root=ROOT):
         self.root = Path(root)
+        self.archives = Archives(root)
+        self.active_archive = None
+        self.shutdown_requested = threading.Event()
         self.lock = threading.RLock()
         self.cancel = threading.Event()
         self.worker = None
@@ -41,20 +47,62 @@ class TrainingService:
         with self.lock:
             self.last_poll = time.monotonic()
             command = data.get("command")
+            if self.shutdown_requested.is_set():
+                raise ValueError("service_shutting_down")
             busy = self.worker is not None and self.worker.is_alive()
-            if command in ("new", "resume"):
+            if command == "shutdown":
+                if busy:
+                    raise ValueError("stop_and_save_before_shutdown")
+                self.shutdown_requested.set()
+                return dict(self.status, shutdown=True)
+            if command in ("archives", "rename", "favorite") and busy:
+                raise ValueError("archive_management_wait_for_training_stop")
+            if command == "archives":
+                return dict(self.status, archives=self.archives.listing())
+            if command in ("rename", "favorite"):
+                archive = self.archives.read(self.archives.path(data.get("archive_id")))
+                if command == "rename":
+                    archive["name"] = self.archives.name(data.get("name", ""))
+                else:
+                    archive["favorite"] = not archive.get("favorite", False)
+                self.archives.write(archive)
+                return dict(self.status, archives=self.archives.listing())
+            if command in ("new", "resume", "branch"):
                 if busy:
                     raise ValueError("training_already_active")
                 steps = data.get("steps", 10000)
                 seconds = data.get("seconds", 30)
                 if type(steps) is not int or not 1 <= steps <= 10000000 or seconds not in (10, 20, 30, 60):
                     raise ValueError("invalid_training_settings")
-                checkpoint = self.latest() if command == "resume" else None
-                if command == "resume" and checkpoint is None:
-                    raise ValueError("no_saved_model")
+                checkpoint = None
+                if command == "new":
+                    cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"))
+                    archive = self.archives.create(data.get("name", ""), cfg)
+                else:
+                    identity = data.get("archive_id") or self.active_archive
+                    if not identity:
+                        raise ValueError("no_saved_model_select_archive")
+                    source = self.archives.detail(identity)
+                    if not source["compatible"]:
+                        raise ValueError(source["incompatibility"])
+                    checkpoint = self.archives.path(identity) / "last.zip"
+                    cfg = source["config"]
+                    archive = self.archives.create(data.get("name", "") or source["name"] + " 分支", cfg, source) if command == "branch" else self.archives.read(self.archives.path(identity))
+                archive["config"] = cfg
+                self.active_archive = archive["id"]
+                run = self.archives.path(archive["id"])
+                if command == "branch":
+                    import shutil
+                    shutil.copy2(checkpoint, run / "pending.zip")
+                    os.replace(run / "pending.zip", run / "last.zip")
+                    checkpoint = run / "last.zip"
+                archive.update(state="connecting", requested_steps=steps)
+                self.archives.write(archive)
+                seconds = cfg["seconds"]
                 self.cancel.clear()
                 self.stop_kind = "stopped"
                 self.status = dict(state="connecting", steps=0, episodes=0, wins=0, reward=0., error="", reason="")
+                self.status.update(archive_id=archive["id"], archive_name=archive["name"], config=cfg)
                 logging.info('training_start command=%s steps=%s seconds=%s resume=%s', command, steps, seconds, checkpoint)
                 self.worker = threading.Thread(target=self.train, args=(steps, seconds, checkpoint), daemon=True)
                 self.worker.start()
@@ -67,11 +115,13 @@ class TrainingService:
                     self.cancel.set()
             elif command != "status":
                 raise ValueError("unknown_command")
-            return dict(self.status)
+            return dict(self.status, service_version=2, service_root=str(self.root.resolve()), pid=os.getpid())
 
     def train(self, steps, seconds, checkpoint):
         env = model = episodes = None
-        run = self.root / "runs" / ("boss-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+        run = self.archives.path(self.active_archive)
+        cfg = self.archives.read(run)["config"]
+        initial_steps = 0
         try:
             from stable_baselines3 import PPO
             from stable_baselines3.common.callbacks import BaseCallback
@@ -85,7 +135,7 @@ class TrainingService:
                         if not service.cancel.is_set():
                             service.status["state"] = "running"
                             service.status['reason'] = ''
-                        service.status["steps"] = self.num_timesteps
+                        service.status["steps"] = self.num_timesteps - initial_steps
                         if self.locals["dones"][0]:
                             info = self.locals["infos"][0]
                             service.status["episodes"] += 1
@@ -93,18 +143,16 @@ class TrainingService:
                             service.status["reward"] = episodes.last_reward
                     return not service.cancel.is_set()
 
-            run.mkdir(parents=True)
-            (run / "config.json").write_text(json.dumps(dict(steps=steps, seconds=seconds,
-                resume=str(checkpoint) if checkpoint else None, seed=42, action_ticks=12)), encoding="utf-8")
             def waiting(details):
                 with self.lock:
                     if not self.cancel.is_set():
                         self.status.update(state='waiting_game', reason='game_update_stall')
-            env = BossEnv(ready_timeout=30, cancel=self.cancel, on_wait=waiting)
+            env = BossEnv(action_ticks=cfg["action_ticks"], ready_timeout=30, cancel=self.cancel, on_wait=waiting)
             env.connect()  # 完成游戏端释放旧连接输入后，UI 才能重新授权。
             env.client.action_status()
             model = PPO.load(checkpoint, env=env, device="cpu") if checkpoint else PPO(
-                "MlpPolicy", env, n_steps=128, batch_size=64, n_epochs=4, seed=42, device="cpu", verbose=0)
+                "MlpPolicy", env, **cfg["ppo"], seed=cfg["seed"], device="cpu", verbose=0)
+            initial_steps = model.num_timesteps
             episodes = Episodes(run / "episodes.csv")
             with self.lock:
                 if not self.cancel.is_set():
@@ -134,7 +182,16 @@ class TrainingService:
                     self.status["error"] += f" save_failed: {exc}"
             with self.lock:
                 self.status["state"] = "error" if self.status["error"] else self.stop_kind if self.cancel.is_set() else "completed"
+                archive = self.archives.read(run)
+                archive.update(state=self.status["state"], last_trained=now(), error=self.status["error"])
+                try:
+                    self.archives.write(archive)
+                except Exception as exc:
+                    self.status.update(state="error", error=self.status["error"] + f" metadata_save_failed: {exc}")
                 logging.info('training_finished run=%s status=%s', run, json.dumps(self.status))
+            # SB3 callbacks/env contain reference cycles; collect only after saving, never every idle poll.
+            model = env = episodes = None
+            gc.collect()
 
 
 def serve(service, port=7779, shutdown=None):
@@ -145,7 +202,7 @@ def serve(service, port=7779, shutdown=None):
         listener.bind(("127.0.0.1", port))
         listener.listen(4)
         listener.settimeout(.5)
-        while shutdown is None or not shutdown.is_set():
+        while not service.shutdown_requested.is_set() and (shutdown is None or not shutdown.is_set()):
             service.check_lease()
             try:
                 conn, _ = listener.accept()

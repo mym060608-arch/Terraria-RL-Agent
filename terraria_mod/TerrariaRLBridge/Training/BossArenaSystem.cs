@@ -18,6 +18,8 @@ public sealed class BossArenaSystem : ModSystem
     public bool Active => Episode.Active;
     public ArenaNpcRegistry Npcs { get; } = new();
     private Player trainee;
+    private BossWeaponPreset loadout = BossLoadout.Musket;
+    private IBossScenario scenario = new KingSlimeScenario();
     private Vector2 origin;
     private Vector2 bossBottom;
     private bool markedArena;
@@ -32,9 +34,12 @@ public sealed class BossArenaSystem : ModSystem
     private string session = "";
     private RemoteActions Actions => ModContent.GetInstance<BridgeSystem>().Actions;
 
-    public string Start(int seconds, bool training = false)
+    public string Start(int seconds, bool training = false, string loadoutId = "musket", string bossId = "king_slime")
     {
         if (Active) return "already_active";
+        if (bossId != scenario.Id) return "boss_unavailable";
+        if (loadoutId is not ("musket" or "undertaker")) return "loadout_unavailable";
+        loadout = loadoutId == "undertaker" ? BossLoadout.Undertaker : BossLoadout.Musket;
         var p = Main.LocalPlayer;
         // 世界名称不限；仅允许指定的可丢弃软核角色，确认后会替换物品及基础属性。
         if (Main.netMode != NetmodeID.SinglePlayer || Main.gameMenu ||
@@ -111,9 +116,9 @@ public sealed class BossArenaSystem : ModSystem
             return;
         }
         if (boss != null) minLife = Math.Min(minLife, killed ? 0 : Math.Max(0, boss.life));
-        bool present = boss != null && boss.active && boss.type == NPCID.KingSlime &&
+        bool present = boss != null && boss.active && boss.type == scenario.NpcType &&
             Npcs.Contains(boss);
-        if (Episode.Advance(trainee.dead, killed, present))
+        if (scenario.Advance(Episode, trainee.dead, killed, present))
         {
             Actions.CancelPending("arena_round_ended"); trainee.GetModPlayer<RLControlPlayer>().ReleaseRemote();
             Cleanup(); delay = 180; Publish("round_end");
@@ -139,10 +144,9 @@ public sealed class BossArenaSystem : ModSystem
         trainee.itemAnimation = trainee.itemTime = 0;
         trainee.controlUseItem = trainee.controlUseTile = trainee.channel = false;
         trainee.controlLeft = trainee.controlRight = trainee.controlJump = false;
-        BossLoadout.Apply(trainee);
+        BossLoadout.Apply(trainee, loadout);
         killed = false;
-        int index = NPC.NewNPC(new EntitySource_Misc("RLTraining"), (int)bossBottom.X,
-            (int)bossBottom.Y, NPCID.KingSlime, Target: trainee.whoAmI);
+        int index = scenario.Spawn(bossBottom, trainee.whoAmI);
         if (index < 0 || index >= Main.maxNPCs || !Main.npc[index].active) { Stop("spawn_failed"); return; }
         boss = Main.npc[index]; Npcs.Spawned(boss, true);
         minLife = maxLife = boss.lifeMax;
@@ -170,7 +174,7 @@ public sealed class BossArenaSystem : ModSystem
         round = Episode.Round, wins = Episode.Wins, losses = Episode.Losses, timeouts = Episode.Timeouts,
         ticks = Episode.Ticks, limit_ticks = Episode.Limit, result = Episode.Result,
         last_reward = Episode.Reward, total_reward = Episode.TotalReward, synchronized,
-        damage = maxLife - minLife, boss_max_life = maxLife,
+        damage = maxLife - minLife, boss_max_life = maxLife, boss_remaining_life = minLife,
         observation = trainee == null ? new float[12] : new float[] {
             trainee.statLife / 100f, trainee.velocity.X / 20f, trainee.velocity.Y / 20f,
             (AimTarget.X - trainee.Center.X) / 1000f, (AimTarget.Y - trainee.Center.Y) / 1000f,

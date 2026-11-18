@@ -23,12 +23,27 @@ public static class BridgeProtocol
 
     public static async Task<byte[]> ReadAsync(Stream stream, CancellationToken token)
     {
+        // 帧边界上的 0 字节读取是对端正常关闭（训练进程退出），不是协议错误；
+        // 只有帧头/帧体读到一半才抛异常，避免把正常断开记录成 EndOfStreamException。
         byte[] prefix = new byte[4];
-        await stream.ReadExactlyAsync(prefix, token);
+        int read = await stream.ReadAsync(prefix.AsMemory(0, 4), token);
+        if (read == 0) return null;
+        while (read < 4)
+        {
+            int more = await stream.ReadAsync(prefix.AsMemory(read, 4 - read), token);
+            if (more == 0) throw new EndOfStreamException("truncated_frame_header");
+            read += more;
+        }
         uint length = BinaryPrimitives.ReadUInt32BigEndian(prefix);
         if (length < 6 || length > MaxBody) throw new ProtocolException("invalid_length");
         byte[] body = new byte[(int)length];
-        await stream.ReadExactlyAsync(body, token);
+        read = 0;
+        while (read < body.Length)
+        {
+            int more = await stream.ReadAsync(body.AsMemory(read), token);
+            if (more == 0) throw new EndOfStreamException("truncated_frame_body");
+            read += more;
+        }
         if (body[0] != Version && body[0] != 2) throw new ProtocolException("unsupported_version");
         return body;
     }

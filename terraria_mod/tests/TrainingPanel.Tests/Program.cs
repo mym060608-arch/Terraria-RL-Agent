@@ -1,0 +1,164 @@
+using System.Text.Json;
+using TerrariaRLBridge.Training;
+
+int failures = 0, passed = 0;
+void Check(bool condition, string name)
+{
+    if (condition) passed++; else failures++;
+    Console.WriteLine((condition ? "PASS " : "FAIL ") + name);
+}
+static JsonElement Row(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+var compatible = new[] { Row("""{"id":"boss-a","name":"史莱姆王 A","compatible":true,"state":"paused","model_steps":256,"created_at":"2026-11-17T10:00:00+00:00","last_trained":"2026-11-17T12:00:00+00:00","config":{"boss_id":"king_slime","loadout_id":"musket"},"stats":{"win_rate":0.5,"recent_reward":-1.5}}"""),
+                        Row("""{"id":"boss-b","name":"史莱姆王 Beta","compatible":true,"state":"completed","model_steps":1024,"created_at":"2026-11-16T10:00:00+00:00","last_trained":"2026-11-18T09:00:00+00:00","config":{"boss_id":"king_slime","loadout_id":"undertaker"},"stats":{"win_rate":null,"recent_reward":null}}"""),
+                        Row("""{"id":"boss-c","name":"旧档案 gamma","compatible":true,"state":"legacy","created_at":"2026-11-15T10:00:00+00:00","last_trained":null,"config":{"boss_id":"king_slime","loadout_id":"musket"},"stats":{"win_rate":0.25}}""") };
+
+// ---- StartReason: gating before a request is queued ----
+Check(TrainingPanelLogic.StartReason("offline", false, null, "new", null, Array.Empty<JsonElement>(), false) == "训练服务尚未连接",
+    "offline service blocks every start");
+Check(TrainingPanelLogic.StartReason("running", false, null, "new", null, compatible, false) != null,
+    "running service blocks a new training");
+Check(TrainingPanelLogic.StartReason("idle", true, null, "new", null, compatible, false) != null,
+    "local ownership blocks a second start even when the service is idle");
+Check(TrainingPanelLogic.StartReason("saving", false, null, "new", null, compatible, false) != null,
+    "saving state blocks a start");
+Check(TrainingPanelLogic.StartReason("idle", false, "new", "new", null, compatible, false) == "操作请求处理中",
+    "a non-polling request in flight blocks a start");
+Check(TrainingPanelLogic.StartReason("idle", false, "status", "new", null, compatible, false) == null,
+    "status polling does not swallow a start request");
+Check(TrainingPanelLogic.StartReason("idle", false, "status", "resume", "active-id", Array.Empty<JsonElement>(), true) == null,
+    "status polling does not swallow resume of the current archive");
+Check(TrainingPanelLogic.StartReason("paused", false, null, "resume", null, compatible, false) == "请先选择档案",
+    "resume without a selection is rejected");
+Check(TrainingPanelLogic.StartReason("paused", false, null, "resume", "boss-missing", compatible, false) == "所选档案不在列表，请刷新",
+    "resume of an unknown archive is rejected");
+var incompatible = new[] { Row("""{"id":"boss-x","name":"坏档案","compatible":false,"incompatibility":"incompatible_observation_version"}""") };
+Check(TrainingPanelLogic.StartReason("paused", false, null, "resume", "boss-x", incompatible, false) == "不可加载：incompatible_observation_version",
+    "incompatible archive reports the recorded reason");
+Check(TrainingPanelLogic.StartReason("paused", false, null, "resume", "boss-a", compatible, false) == null,
+    "compatible archive can be resumed");
+Check(TrainingPanelLogic.StartReason("idle", false, null, "new", null, compatible, false) == null,
+    "new training needs no archive");
+Check(TrainingPanelLogic.StartReason("completed", false, null, "branch", "boss-b", compatible, false) == null,
+    "finished archive can be branched");
+
+// ---- readers: null/missing/typed JSON values must never throw ----
+var mixed = Row("""{"number":2.5,"null_value":null,"text_value":"x","flag":true}""");
+Check(TrainingPanelLogic.Number(mixed, "number") == 2.5, "number reader reads a numeric field");
+Check(TrainingPanelLogic.Number(mixed, "null_value") == null, "number reader tolerates an explicit null");
+Check(TrainingPanelLogic.Number(mixed, "text_value") == null, "number reader tolerates a string");
+Check(TrainingPanelLogic.Number(mixed, "missing") == null, "number reader tolerates a missing field");
+Check(TrainingPanelLogic.Text(mixed, "null_value") == "" && TrainingPanelLogic.Text(mixed, "number") == "2.5", "text reader renders values and blanks nulls");
+Check(TrainingPanelLogic.Flag(mixed, "flag") && !TrainingPanelLogic.Flag(mixed, "text_value"), "flag reader only accepts true");
+
+// ---- Query: search, filters, sorting, missing values ----
+var search = TrainingPanelLogic.Query(compatible, "beta", "", "", false, "", "recent", true);
+Check(search.Count == 1 && TrainingPanelLogic.Text(search[0], "id") == "boss-b", "name search is case-insensitive");
+Check(TrainingPanelLogic.Query(compatible, "旧档案", "", "", false, "", "recent", true).Count == 1, "name search matches Chinese substrings");
+Check(TrainingPanelLogic.Query(compatible, "", "king_slime", "", false, "", "recent", true).Count == 3, "boss filter keeps matching archives");
+Check(TrainingPanelLogic.Query(compatible, "", "", "undertaker", false, "", "recent", true).Single().GetProperty("id").GetString() == "boss-b",
+    "weapon filter selects the undertaker archive");
+Check(TrainingPanelLogic.Query(compatible, "", "", "", false, "legacy", "recent", true).Single().GetProperty("id").GetString() == "boss-c",
+    "state filter selects legacy archives");
+Check(TrainingPanelLogic.Query(compatible, "", "", "", true, "", "recent", true).Count == 0, "favorites filter excludes non-favorites");
+
+var byRecent = TrainingPanelLogic.Query(compatible, "", "", "", false, "", "recent", true);
+Check(string.Join(",", byRecent.Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-b,boss-a,boss-c",
+    "recent sort is descending and puts unknown times last");
+Check(string.Join(",", TrainingPanelLogic.Query(compatible, "", "", "", false, "", "created", true).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-a,boss-b,boss-c",
+    "created sort reads created_at");
+Check(string.Join(",", TrainingPanelLogic.Query(compatible, "", "", "", false, "", "steps", true).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-b,boss-a,boss-c",
+    "steps sort is descending and puts missing values last");
+Check(string.Join(",", TrainingPanelLogic.Query(compatible, "", "", "", false, "", "steps", false).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-a,boss-b,boss-c",
+    "ascending steps sort still puts missing values last");
+Check(string.Join(",", TrainingPanelLogic.Query(compatible, "", "", "", false, "", "win_rate", false).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-c,boss-a,boss-b",
+    "unknown win rate is never treated as zero");
+Check(string.Join(",", TrainingPanelLogic.Query(compatible, "", "", "", false, "", "reward", true).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-a,boss-b,boss-c",
+    "reward sort keeps ties ordered by stable id");
+var ties = new[] { Row("""{"id":"boss-b2","name":"同分","model_steps":500}"""), Row("""{"id":"boss-a2","name":"同分","model_steps":500}""") };
+Check(string.Join(",", TrainingPanelLogic.Query(ties, "", "", "", false, "", "steps", true).Select(a => TrainingPanelLogic.Text(a, "id"))) == "boss-a2,boss-b2",
+    "equal scores fall back to ordinal id order");
+
+// ---- TrainingTextBuffer: cursor, delete, unicode limits ----
+var buffer = new TrainingTextBuffer();
+buffer.Set("史莱姆王");
+buffer.End();
+buffer.Move(-1);
+Check(buffer.Cursor == 3, "cursor moves one CJK character left");
+buffer.Delete();
+Check(buffer.Text == "史莱姆" && buffer.Cursor == 3, "delete removes the character after the cursor");
+buffer.Delete();
+Check(buffer.Text == "史莱姆", "delete at end of text is a no-op");
+buffer.Home();
+buffer.ReplacePrefix("A");
+Check(buffer.Text == "A史莱姆" && buffer.Cursor == 1, "typed text replaces only the prefix");
+buffer.ReplacePrefix("x\u0001y\u007f");
+Check(buffer.Text == "xy史莱姆", "control characters never enter a name");
+buffer.Set("");
+buffer.ReplacePrefix(new string('x', 100));
+Check(buffer.Text.Length == 80, "typed text is capped at the service name limit");
+buffer.Set("");
+buffer.ReplacePrefix(new string('a', 79) + "\U0001F600");
+Check(buffer.Text.Length == 79 && !char.IsHighSurrogate(buffer.Text[^1]), "cap never leaves a dangling surrogate");
+buffer.Set(new string('y', 120));
+Check(buffer.Text.Length == 80, "preset values are clamped to the same limit");
+buffer.Set(new string('a', 79) + "\uD83D");
+Check(buffer.Text.Length == 79, "preset values never keep a lone surrogate");
+buffer.Set("原值");
+buffer.Begin();
+buffer.ReplacePrefix("改");
+buffer.Cancel();
+Check(buffer.Text == "原值", "cancel restores the value that was focused");
+
+// ---- PanelIntentQueue: exactly one request in flight ----
+var queue = new PanelIntentQueue();
+Check(queue.Enqueue(new PanelIntent("new", null)) && queue.Pending != null, "first intent is accepted");
+Check(!queue.Enqueue(new PanelIntent("status", null)), "second intent is rejected while one is pending");
+var taken = queue.Take();
+Check(taken != null && taken.Command == "new" && queue.Pending == null, "taking an intent clears the slot");
+
+// ---- StateName: every service state has a Chinese label ----
+var names = new[] { "idle", "connecting", "awaiting_authorization", "running", "waiting_game", "saving", "paused", "stopped",
+                    "completed", "error", "offline", "legacy", "interrupted_or_active", "created", "invalid", "rejected" };
+Check(names.All(state => TrainingPanelLogic.StateName(state) != state), "no known state leaks the raw English value");
+Check(TrainingPanelLogic.StateName("idle") == "待命" && TrainingPanelLogic.StateName("rejected") == "请求被拒绝",
+    "representative states keep their fixed labels");
+Check(TrainingPanelLogic.StateName("weird") == "weird", "unknown states pass through unchanged");
+Check(TrainingPanelLogic.Busy("running") && TrainingPanelLogic.Busy("saving") && !TrainingPanelLogic.Busy("paused"),
+    "busy states cover running and saving but not paused");
+
+// ---- 列表状态：训练中 / 保存中 / 可续训 / 不可续训 ----
+var resumable = Row("""{"id":"r","name":"可续","compatible":true,"state":"paused","model_steps":256}""");
+var legacyResumable = Row("""{"id":"l","name":"旧","compatible":true,"state":"legacy","legacy":true,"model_steps":128}""");
+var noModel = Row("""{"id":"n","name":"无模型","compatible":true,"state":"stopped"}""");
+var broken = Row("""{"id":"b","name":"坏","compatible":false,"state":"stopped","incompatibility":"incompatible_action_version"}""");
+var staleRunning = Row("""{"id":"sr","name":"残留运行","compatible":true,"state":"running","model_steps":128}""");
+var crashed = Row("""{"id":"e","name":"异常","compatible":true,"state":"error","model_steps":64,"error":"RuntimeError: boom"}""");
+Check(TrainingPanelLogic.ListState(resumable) == "可续训", "paused archive with a model is resumable");
+Check(TrainingPanelLogic.ListState(legacyResumable) == "可续训", "legacy archive with a model is resumable instead of 历史档案");
+Check(TrainingPanelLogic.ListState(resumable, "running") == "训练中", "live running state overrides resumable");
+Check(TrainingPanelLogic.ListState(resumable, "saving") == "保存中", "live saving state overrides resumable");
+Check(TrainingPanelLogic.ListState(staleRunning) == "可续训", "stale stored running state is not treated as live training");
+Check(TrainingPanelLogic.ListState(noModel) == "不可续训", "archive without a checkpoint is not resumable");
+Check(TrainingPanelLogic.ListState(broken) == "不可续训", "incompatible archive is not resumable");
+Check(TrainingPanelLogic.ListStateReason(broken).Contains("incompatible_action_version"), "incompatible archive shows the concrete reason");
+Check(TrainingPanelLogic.ListStateReason(noModel).Contains("last.zip"), "missing checkpoint shows a concrete reason");
+Check(TrainingPanelLogic.ListStateReason(resumable) == "", "resumable archive needs no reason");
+Check(TrainingPanelLogic.EndReason(resumable) == "用户暂停，检查点已保存", "paused end reason is explicit");
+Check(TrainingPanelLogic.EndReason(Row("""{"id":"s","state":"stopped"}""")) == "用户停止，检查点已保存", "stopped end reason is explicit");
+Check(TrainingPanelLogic.EndReason(crashed).Contains("RuntimeError: boom"), "error end reason keeps the service error");
+Check(TrainingPanelLogic.EndReason(legacyResumable).Contains("旧版档案"), "legacy end reason mentions the old contract");
+Check(TrainingPanelLogic.EndReason(Row("""{"id":"i","state":"interrupted_or_active"}""")).Contains("未正常结束"), "interrupted end reason is explicit");
+Check(TrainingPanelLogic.SourceLabel(Row("""{"id":"b2","legacy":false,"source":{"id":"boss-a","model_steps":256}}""")).Contains("boss-a"), "branch source is rendered");
+Check(TrainingPanelLogic.SourceLabel(legacyResumable).Contains("旧版目录"), "legacy source is rendered");
+
+// ---- Fit: 按像素截断且不切开代理对 ----
+float MeasureTest(string value) => value.Length * 10f;
+Check(TrainingPanelLogic.Fit("短", 100, 1, MeasureTest) == "短", "fits text is returned unchanged");
+var cut = TrainingPanelLogic.Fit(new string('字', 20), 100, 1, MeasureTest);
+Check(cut.Length <= 10 && cut.EndsWith("…"), "long text is truncated with an ellipsis");
+Check(TrainingPanelLogic.Fit("a\U0001F600", 25, 1, MeasureTest) == "a…", "truncation never leaves a lone surrogate");
+Check(TrainingPanelLogic.Fit("😀😀", 10, 1, MeasureTest) == "…", "a single wide element still yields a usable label");
+
+Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
+return failures == 0 ? 0 : 1;

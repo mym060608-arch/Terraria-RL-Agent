@@ -9,6 +9,22 @@ using TerrariaRLBridge.Transport;
 // 仅合成数据测试宿主，正式模组不包含此目录。stdin 可切换快照与停止服务。
 // stdin 协议（既有行保持不变）："<session> <seq> <usable>" 发布 V1-only 快照；"none" 清空；
 // "v2 <session> <seq> <usable>" 发布同一 Tick 的 V1+V2 bundle；"action:*" 保持动作控制。
+// --protocol-eof：纯协议 EOF 回归；正常交互模式不改变。
+if (args.Length > 0 && args[0] == "--protocol-eof")
+{
+    int protocolChecks = 0;
+    await using var empty = new MemoryStream();
+    Check(ref protocolChecks, await BridgeProtocol.ReadAsync(empty, CancellationToken.None) == null, "clean EOF at frame boundary returns null");
+    await using var truncated = new MemoryStream(new byte[] { 0, 0, 0, 6, 1 });
+    try { await BridgeProtocol.ReadAsync(truncated, CancellationToken.None); Check(ref protocolChecks, false, "truncated header did not throw"); }
+    catch (EndOfStreamException) { protocolChecks++; }
+    await using var invalidLength = new MemoryStream(new byte[] { 0, 0, 0, 1 });
+    try { await BridgeProtocol.ReadAsync(invalidLength, CancellationToken.None); Check(ref protocolChecks, false, "invalid length did not throw"); }
+    catch (ProtocolException ex) when (ex.Message == "invalid_length") { protocolChecks++; }
+    Console.WriteLine($"PASS protocol eof ({protocolChecks} checks)");
+    return;
+}
+
 var mailbox = new SnapshotMailbox();
 ObservationV1Snapshot currentV1 = null;
 ObservationV2Snapshot currentV2 = null;
