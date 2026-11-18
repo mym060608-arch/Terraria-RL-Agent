@@ -1,1 +1,56 @@
-Modify this file with a description of your mod.
+# Terraria RL Bridge
+
+**让 AI 在 Terraria 中学习战斗。**
+
+Terraria RL Bridge 是一个基于 tModLoader 的强化学习实验工具，将 Terraria 游戏环境与 Python 强化学习框架连接起来，让 AI 智能体通过反复尝试，自主学习移动、躲避和 Boss 战斗策略。
+
+### 主要功能
+
+- **游戏状态观测**：实时获取玩家、敌人、武器和运动状态。
+- **AI 动作控制**：允许外部强化学习智能体控制角色行动。
+- **Boss 自动训练场**：自动刷新 Boss、恢复角色状态，支持重复训练。
+- **游戏内训练面板**：创建、命名、管理训练任务，并加载已有模型继续训练。
+- **PPO 强化学习**：通过本地 Python 训练程序优化战斗策略。
+- **训练数据记录**：本地保存模型检查点、训练日志及评估结果。
+
+### 当前开发进度
+
+目前主要支持史莱姆王（King Slime）战斗训练。更多 Boss、装备配置与训练策略正在逐步扩展。
+
+### 使用说明
+
+订阅本 Mod 后，需要从 GitHub 获取配套的 Python 训练工具并配置本地运行环境。
+
+Steam Workshop 负责安装游戏内 Mod，不包含完整的 Python 训练环境。
+
+项目仍在持续开发中，部分功能可能发生变化。
+
+---
+
+# English
+
+**Teach AI to fight in Terraria.**
+
+Terraria RL Bridge is a reinforcement learning toolkit built with tModLoader. It connects Terraria to Python-based RL algorithms, allowing AI agents to learn movement, dodging, and combat strategies through repeated gameplay.
+
+### Features
+
+- Real-time observation of player, enemy, weapon, and movement states
+- External AI agent control
+- Automated Boss training arena and episode resets
+- In-game training session management
+- PPO reinforcement learning integration
+- Local checkpoints, training logs, and evaluation data
+
+### Current Status
+
+Training currently focuses on King Slime. Support for additional bosses, equipment configurations, and training strategies is planned.
+
+### Requirements
+
+The companion Python training toolkit and local dependencies are required for reinforcement learning.
+
+This mod is under active development.
+
+**Source Code & Documentation:**  
+[Insert GitHub repository URL]
