@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 
 from training.archives import Archives, config, now
+from rl_agent.boss_reward import reward_parameters
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -108,7 +109,8 @@ class TrainingService:
                 checkpoint = None
                 initial = 0
                 if command == "new":
-                    cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"))
+                    cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"),
+                                 data.get("reward_version") or "boss-v2")
                     archive = self.archives.create(data.get("name", ""), cfg)
                 else:
                     identity = data.get("archive_id") or self.active_archive
@@ -124,6 +126,13 @@ class TrainingService:
                     initial, error, actual = self.archives.inspect(path, cfg, model_path=checkpoint)
                     if error:
                         raise ValueError(error)
+                    requested_reward = data.get("reward_version")
+                    if command == "resume" and requested_reward and requested_reward != cfg["reward_version"]:
+                        raise ValueError("reward_change_requires_new_branch")
+                    if command == "branch" and requested_reward:
+                        # 只改变独立分支配置；来源档案及已完成回合永不重写。
+                        cfg = dict(cfg, reward_version=requested_reward,
+                                   reward_params=reward_parameters(requested_reward))
                     cfg["ppo"] = actual
                     source["model_steps"] = initial
                     archive = self.archives.create(data.get("name", "") or source["name"] + " 分支", cfg, source) if command == "branch" else self.archives.read(self.archives.path(identity))
@@ -155,7 +164,7 @@ class TrainingService:
                     self.cancel.set()
             elif command != "status":
                 raise ValueError("unknown_command")
-            return dict(self.status, service_version=2, service_root=str(self.root.resolve()), pid=os.getpid())
+            return dict(self.status, service_version=3, service_root=str(self.root.resolve()), pid=os.getpid())
 
     def train(self, steps, seconds, checkpoint):
         env = model = episodes = None
@@ -187,7 +196,8 @@ class TrainingService:
                 with self.lock:
                     if not self.cancel.is_set():
                         self.status.update(state='waiting_game', reason='game_update_stall')
-            env = BossEnv(action_ticks=cfg["action_ticks"], ready_timeout=30, cancel=self.cancel, on_wait=waiting)
+            env = BossEnv(action_ticks=cfg["action_ticks"], ready_timeout=30, cancel=self.cancel, on_wait=waiting,
+                          reward_version=cfg["reward_version"])
             env.connect()  # 完成游戏端释放旧连接输入后，UI 才能重新授权。
             env.client.action_status()
             model = PPO.load(checkpoint, env=env, device="cpu") if checkpoint else PPO(

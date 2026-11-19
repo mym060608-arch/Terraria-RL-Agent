@@ -8,11 +8,14 @@ import logging
 import gymnasium as gym
 import numpy as np
 from .tcp_client import BridgeClient, ConnectionError as BridgeConnectionError
+from .boss_reward import boss_reward, reward_parameters
 
 
 class BossEnv(gym.Env):
     def __init__(self, port: int = 7778, action_ticks: int = 12, ready_timeout: float = 120, cancel=None,
-                 stall_timeout: float = 30, on_wait=None):
+                 stall_timeout: float = 30, on_wait=None, reward_version="boss-v1"):
+        reward_parameters(reward_version)
+        self.reward_version = reward_version
         if not 4 <= action_ticks <= 30:
             raise ValueError("action_ticks must be 4..30")
         self.client = BridgeClient(port, 2)
@@ -197,10 +200,9 @@ class BossEnv(gym.Env):
             self.waiting = False
         terminal = arena["phase"] == "waiting"
         damage = arena["damage"]
-        reward = .2 * max(0, damage - self.damage) / max(1, arena["boss_max_life"])
+        reward = boss_reward(arena, self.damage, self.reward_version)
         self.damage = damage
         if terminal:
-            reward += arena["last_reward"]
             self.active = False
         timeout = terminal and arena["result"] == "timeout"
         return self._observation(arena), float(reward), terminal and not timeout, timeout, dict(arena)

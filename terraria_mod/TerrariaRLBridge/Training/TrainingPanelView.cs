@@ -22,6 +22,8 @@ public sealed partial class TrainingPanelSystem
     private TrainingTextInput renameInput, stepInput, branchSteps;
     private UIElement branchOptions;
     private TrainingButton checkpointButton;
+    private TrainingButton branchRewardButton;
+    private string branchReward = "boss-v1";
     private UIText branchBudget;
     private JsonElement[] checkpoints = Array.Empty<JsonElement>();
     private int checkpointIndex;
@@ -140,6 +142,8 @@ public sealed partial class TrainingPanelSystem
         checkpointButton = Button(branchOptions, "选择检查点", () => checkpointIndex = (checkpointIndex + 1) % checkpoints.Length);
         checkpointButton.Width.Set(0,1);
         branchSteps = Input(branchOptions,"分支新增步数"); branchSteps.Top.Set(36,0); branchSteps.Width.Set(190,0);
+        branchRewardButton = Button(branchOptions, "", () => branchReward = branchReward == "boss-v1" ? "boss-v2" : "boss-v1");
+        branchRewardButton.Top.Set(36,0); branchRewardButton.Left.Set(200,0); branchRewardButton.Width.Set(-200,1);
         branchBudget = Label(branchOptions,new UIText("",.75f)); branchBudget.Top.Set(74,0);
         confirmNameButton = Button(renameTab, "确认", ConfirmName, () => BusyReason() ?? (intents.Pending != null ? "请求已排队" : null));
         cancelNameButton = Button(renameTab, "取消并返回", CancelName, () => pending != null && pendingCommand is "rename" or "branch" ? "请求已发送，请等待结果" : null);
@@ -291,6 +295,10 @@ public sealed partial class TrainingPanelSystem
         detailBack.Left.Set(Math.Max(0, contentW - 130), 0); detailBack.Top.Set(y, 0); detailBack.Width.Set(126, 0);
     }
     private void LayoutRename() {
+        float stepsWidth = Math.Min(190, contentW * .4f);
+        branchSteps.Width.Set(stepsWidth, 0);
+        branchRewardButton.Left.Set(stepsWidth + 6, 0);
+        branchRewardButton.Width.Set(contentW - stepsWidth - 6, 0);
         renameInput.Left.Set(0, 0); renameInput.Top.Set(40, 0);
         renameInput.Width.Set(Math.Clamp(contentW * .8f, 200, 760), 0);
         float nameButtonW = Math.Min(200, Math.Max(70, (contentW - 6) / 2));
@@ -302,8 +310,10 @@ public sealed partial class TrainingPanelSystem
         newTitle.SetText(Fit("新建训练 · 名称", contentW, .85f));
         bossLabel.SetText(Fit("Boss：史莱姆王   |   克苏鲁之眼 / 世界吞噬者：未适配", contentW, .8f));
         settingsText.SetText(Fit($"装备：{Weapon(loadoutId)}   本次新增步数（1–10000000）   回合时间：{seconds} 秒（游戏时间）", contentW, .82f));
-        newHint.SetText(Fit("仅专用训练世界 / RLTraining 软核角色；开始会替换装备与属性", contentW, .75f));
+        newHint.SetText(Fit("奖励 V2（强化伤害 / 惩罚脱离）；仅训练世界 / RLTraining，开始会替换装备", contentW, .75f));
         if (branchOptions.Parent != null && checkpoints.Length > 0) {
+            branchRewardButton.SetText(Fit(branchReward == "boss-v2" ? "奖励 V2 · 强化交战（切换）" : "奖励 V1 · 原版（切换）",
+                contentW - Math.Min(190, contentW * .4f) - 18, .8f));
             var choice = checkpoints[checkpointIndex];
             checkpointButton.SetText(Fit($"切换检查点 {checkpointIndex+1}/{checkpoints.Length} · {TrainingPanelLogic.Text(choice,"key")}",contentW,.75f));
             long inherited = choice.GetProperty("steps").GetInt64();
@@ -443,6 +453,7 @@ public sealed partial class TrainingPanelSystem
             checkpoints=choices.EnumerateArray().Where(c=>TrainingPanelLogic.Text(c,"error")=="" && TrainingPanelLogic.Number(c,"steps").HasValue).ToArray();
             if(checkpoints.Length==0) { Notice("没有可用的检查点");return; }
             checkpointIndex=0;branchSteps.SetValue(stepInput.Value);renameTab.Append(branchOptions);
+            branchReward = TrainingPanelLogic.Text(TrainingPanelLogic.Child(row,"config"),"reward_version");
         }
         LayoutRename();renameTab.Recalculate();
         renameInput.SetValue(TrainingPanelLogic.Text(row, "name") + (command == "branch" ? " 分支" : ""));

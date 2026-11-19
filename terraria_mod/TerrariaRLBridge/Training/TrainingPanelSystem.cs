@@ -44,6 +44,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private DateTime nextPoll;
     private string status = "unknown", message = "等待连接本地 Python 服务";
     private int seconds = 30;
+    private bool rewardV2Available;
     private bool visible, owned, authorized, hookReady, inputHookReady, oldPause;
     private TimeSpan oldSleep;
     private string pendingCommand;
@@ -103,7 +104,9 @@ public sealed partial class TrainingPanelSystem : ModSystem
         var budgetInput = command == "branch" ? branchSteps : stepInput;
         if(!TrainingPanelLogic.TrySteps(budgetInput.Value, out int steps)) { Notice("新增步数须为 1 至 10000000 的整数"); return; }
         string checkpoint = command == "branch" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint))) { Notice("已有操作排队"); return; }
+        string rewardVersion = command == "branch" ? branchReward : command == "new" ? "boss-v2" : null;
+        if(rewardVersion == "boss-v2" && !rewardV2Available) { Notice("奖励 V2 需要重启新版训练服务，连接后再试"); return; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion))) { Notice("已有操作排队"); return; }
         TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
@@ -114,7 +117,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint);
+        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -122,7 +125,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
         }
     }
-    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint)
+    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion)
     {
         string blocked=StartReason(command,archiveId,current);
         if(blocked!=null) { Notice(blocked); return; }
@@ -137,7 +140,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint);
+            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
@@ -157,10 +160,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip")
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null)
     {
         pendingCommand = command;
-        pending = Request(new { command, steps, seconds, checkpoint, reason, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
+        pending = Request(new { command, steps, seconds, checkpoint, reason, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
     private static async Task<JsonElement> Request(object payload)
     {
@@ -200,6 +203,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (pending?.IsCompleted == true) {
             try {
                 var data = pending.GetAwaiter().GetResult();
+                if(data.TryGetProperty("service_version", out var serviceVersion)) rewardV2Available = serviceVersion.GetInt32() >= 3;
                 if (data.TryGetProperty("archives", out var list)) {
                     archives.Clear(); archives.AddRange(list.EnumerateArray().Select(a => a.Clone()));
                     listDirty=true;
@@ -246,7 +250,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     }
                 }
             } catch (Exception ex) {
-                status = "offline"; Notice("服务不可用：" + ex.Message); intents.Clear();
+                status = "offline"; rewardV2Available = false; Notice("服务不可用：" + ex.Message); intents.Clear();
                 if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
                 statusText.SetText("Python 服务未连接");
                 Mod.Logger.Warn("[TrainingControl] control_channel_disconnected " + ex);

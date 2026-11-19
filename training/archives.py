@@ -10,6 +10,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import deque
+from rl_agent.boss_reward import reward_parameters
 
 
 def now():
@@ -41,16 +42,18 @@ PRESETS = {
 VERSIONS = dict(observation_version="boss-12-v1", action_version="boss-multidiscrete-v1", reward_version="boss-v1")
 
 
-def config(seconds=30, preset="musket", boss="king_slime"):
+def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v2"):
     if boss != "king_slime":
         raise ValueError("boss_unavailable")
     if preset not in PRESETS:
         raise ValueError("loadout_unavailable")
-    return dict(seconds=seconds, boss_id=boss, loadout_id=preset, loadout=PRESETS[preset],
+    cfg = dict(seconds=seconds, boss_id=boss, loadout_id=preset, loadout=PRESETS[preset],
                 **VERSIONS, seed=42, action_ticks=12,
                 ppo=dict(n_steps=128, batch_size=64, n_epochs=4, learning_rate=0.0003,
                          gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.0,
                          vf_coef=0.5, max_grad_norm=0.5))
+    cfg.update(reward_version=reward_version, reward_params=reward_parameters(reward_version))
+    return cfg
 
 
 def directory_label(name):
@@ -106,7 +109,7 @@ class Archives:
             self.identity(path)
             return data
         old = json.loads((path / "config.json").read_text(encoding="utf-8")) if (path / "config.json").exists() else {}
-        cfg = config(old.get("seconds", 30))
+        cfg = config(old.get("seconds", 30), reward_version="boss-v1")
         cfg.update({k: old[k] for k in ("seed", "action_ticks") if k in old})
         return dict(id=path.name, name=path.name, favorite=False, legacy=True,
                     created_at=datetime.fromtimestamp(path.stat().st_ctime, timezone.utc).isoformat(),
@@ -140,8 +143,11 @@ class Archives:
         model = None
         try:
             for key, value in VERSIONS.items():
-                if cfg.get(key) != value:
+                if key != "reward_version" and cfg.get(key) != value:
                     raise ValueError("incompatible_" + key)
+            params = reward_parameters(cfg.get("reward_version"))
+            if cfg.get("reward_params", params) != params:
+                raise ValueError("incompatible_reward_parameters")
             if cfg["boss_id"] != "king_slime" or cfg["loadout_id"] not in PRESETS:
                 raise ValueError("unsupported_boss_or_loadout")
             if not 10 <= cfg["seconds"] <= 600 or not 4 <= cfg["action_ticks"] <= 30:

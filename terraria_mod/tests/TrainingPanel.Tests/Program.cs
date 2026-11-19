@@ -164,5 +164,10 @@ foreach (var invalid in new[]{"", "0", "-1", "1.2", "1e3", "10000001", "99999999
     Check(!TrainingPanelLogic.TrySteps(invalid,out _), "reject invalid additional budget " + invalid);
 foreach (int n in new[]{1, 131, 90000, 10000000})
     Check(TrainingPanelLogic.TrySteps(n.ToString(),out var parsed) && parsed==n, "additional budget passes unchanged " + n);
+var rewardQueue = new PanelIntentQueue();
+rewardQueue.Enqueue(new PanelIntent("branch", "source", Steps: 90000, Checkpoint: "checkpoints/ppo_10000_steps.zip", RewardVersion: "boss-v2"));
+var rewardIntent = rewardQueue.Take();
+Check(rewardIntent.RewardVersion == "boss-v2" && rewardIntent.Steps == 90000 && rewardIntent.Checkpoint.Contains("10000"), "branch queue keeps explicit reward version and checkpoint budget");
+Check(new PanelIntent("resume", "old").RewardVersion == null, "resume does not override archived reward version");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

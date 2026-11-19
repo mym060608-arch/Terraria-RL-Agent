@@ -116,7 +116,7 @@ public static class TrainingPanelLogic
     }
 }
 
-public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip");
+public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip", string RewardVersion = null);
 public sealed class PanelIntentQueue
 {
     public PanelIntent Pending { get; private set; }

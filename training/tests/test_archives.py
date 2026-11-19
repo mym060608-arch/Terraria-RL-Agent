@@ -19,6 +19,36 @@ def fake_env(**kwargs):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_reward_version_branch_isolation_and_resume(self):
+        with tempfile.TemporaryDirectory() as root, patch('rl_agent.boss_env.BossEnv', side_effect=fake_env):
+            service = TrainingService(root)
+            def run(command, **settings):
+                result = service.request(dict(command=command, steps=2, **settings))
+                service.worker.join(30)
+                self.assertEqual(service.status['state'], 'completed', service.status)
+                return result['archive_id']
+            origin = run('new', reward_version='boss-v1')
+            path = service.archives.path(origin)
+            hashes = lambda: {str(p.relative_to(path)): hashlib.sha256(p.read_bytes()).hexdigest()
+                              for p in path.rglob('*') if p.is_file()}
+            before = hashes()
+            with self.assertRaisesRegex(ValueError, 'reward_change_requires_new_branch'):
+                service.request(dict(command='resume', archive_id=origin, steps=2, reward_version='boss-v2'))
+            with self.assertRaisesRegex(ValueError, 'incompatible_reward_version'):
+                service.request(dict(command='branch', archive_id=origin, steps=2, reward_version='boss-v99'))
+            branch = run('branch', archive_id=origin, reward_version='boss-v2')
+            self.assertEqual(hashes(), before)
+            self.assertEqual(service.archives.detail(branch)['config']['reward_params']['despawn'], -2)
+            run('resume', archive_id=branch)
+            self.assertEqual(service.status['config']['reward_version'], 'boss-v2')
+            run('resume', archive_id=origin)
+            self.assertEqual(service.status['config']['reward_version'], 'boss-v1')
+            legacy = Path(root)/'runs'/'boss-legacy'
+            legacy.mkdir()
+            self.assertEqual(service.archives.read(legacy)['config']['reward_version'], 'boss-v1')
+            fresh = run('new')
+            self.assertEqual(service.archives.detail(fresh)['config']['reward_version'], 'boss-v2')
+
     def test_real_ppo_isolation_resume_branch_and_restart(self):
         from stable_baselines3 import PPO
         with tempfile.TemporaryDirectory() as root, patch('rl_agent.boss_env.BossEnv', side_effect=fake_env):
