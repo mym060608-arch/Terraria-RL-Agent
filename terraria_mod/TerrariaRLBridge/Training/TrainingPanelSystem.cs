@@ -273,7 +273,8 @@ public sealed partial class TrainingPanelSystem : ModSystem
         UpdateChrome();
         UpdateArchiveView();
         ui.Update(gameTime);
-        if (state.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
+        // UIState 覆盖整个屏幕，只拦截实际面板区域的手动点击。
+        if (panel.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
     }
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
     {

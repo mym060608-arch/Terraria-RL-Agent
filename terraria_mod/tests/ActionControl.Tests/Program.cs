@@ -62,6 +62,39 @@ Frame(); Check(!p.Player.controlRight, "combat dash second release");
 Frame(); Check(p.Player.controlRight, "combat dash second press");
 remote.Disable("disconnected"); Frame();
 Check(!p.Player.controlUseItem && !p.CombatActive && !p.Player.controlRight, "combat disconnect clears firing and movement");
+// 连续悬停面板时原生 delayUseItem 每帧重新置位，不能吞掉已授权的 shoot。
+foreach (bool hover in new[] { false, true }) {
+ remote.Enable(); remote.Safety(true);
+ remote.Submit(Field(remote.Info("s"),"action_world_id"),1,false,4,true,true,0,false);
+ p.Player.mouseInterface = hover; p.Player.delayUseItem = hover;
+ for (int tick=0; tick<4; tick++) {
+  Frame(); p.Player.ApplyNativeItemInputGate();
+  Check(p.Player.controlRight && p.Player.controlUseItem, $"native shoot survives panel hover={hover} tick={tick}");
+ }
+ remote.Disable("disconnected"); Frame(); p.Player.ApplyNativeItemInputGate();
+ Check(!p.Player.controlUseItem && !p.Player.controlRight, "panel cannot retain remote inputs after disconnect");
+}
+p.Player.mouseInterface = false; p.Player.delayUseItem = false;
+foreach (string context in new[] { "no_shoot", "movement_only", "inventory", "text", "background", "stop" }) {
+ remote.Enable(); remote.Safety(true);
+ remote.Submit(Field(remote.Info("s"),"action_world_id"),1,false,4,context!="movement_only",context!="no_shoot",0,false);
+ p.Player.mouseInterface = true; p.Player.delayUseItem = true;
+ TMain.playerInventory = context=="inventory";
+ Terraria.GameInput.PlayerInput.WritingText = context=="text";
+ TMain.hasFocus = context!="background";
+ RLControlPlayer.BackgroundPermission = () => context=="background";
+ Keys.StopAutoMove.JustPressed = context=="stop";
+ Frame(); p.Player.ApplyNativeItemInputGate();
+ Check(p.Player.controlUseItem == (context=="background"), "panel input gate respects " + context);
+ Check(p.Player.mouseInterface, "remote input retains manual UI capture " + context);
+ TMain.playerInventory = false; Terraria.GameInput.PlayerInput.WritingText = false; TMain.hasFocus = true;
+ RLControlPlayer.BackgroundPermission = () => false; Keys.StopAutoMove.JustPressed = false;
+ remote.Disable("test_done"); Frame();
+}
+// 停止后物理鼠标仍必须通过原生 UI 防连点保护。
+p.Player.controlUseItem = true; p.Player.ApplyNativeItemInputGate();
+Check(!p.Player.controlUseItem, "manual click remains blocked over panel after training stops");
+p.Player.mouseInterface = false; p.Player.delayUseItem = false;
 Keys.AutoLeft.JustPressed=true; Frame(); Keys.AutoLeft.JustPressed=false;
 Check(p.AutoActive && p.Player.controlLeft,"Phase01 left");
 Keys.AutoRight.JustPressed=true; Frame(); Keys.AutoRight.JustPressed=false;

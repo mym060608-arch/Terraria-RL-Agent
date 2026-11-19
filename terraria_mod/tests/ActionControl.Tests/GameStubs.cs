@@ -4,6 +4,16 @@ namespace Terraria {
  public class Player {
   public int whoAmI, talkNPC=-1; public bool active=true, dead, ghost, controlLeft, controlRight, controlJump, controlUseItem;
   public int ConsumedLifeCrystals, ConsumedLifeFruit, ConsumedManaCrystals;
+  public bool mouseInterface, delayUseItem;
+  // 本机 tML Player.Update：SetControls 后执行输入防连点门，再由 UI 悬停设置下一帧门锁。
+  // 仅模拟这段原生输入逻辑，不模拟弹药、射弹或战斗物理。
+  public void ApplyNativeItemInputGate() {
+   if (delayUseItem) {
+    if (!controlUseItem) delayUseItem = false;
+    controlUseItem = false;
+   }
+   if (mouseInterface) delayUseItem = true;
+  }
   public int statLife, statLifeMax, statLifeMax2, statMana, statManaMax, statManaMax2, selectedItem;
   public Item[] inventory = Items(59), armor = Items(20), dye = Items(10), miscEquips = Items(5), miscDyes = Items(5);
   private static Item[] Items(int count) => System.Linq.Enumerable.Range(0, count).Select(_ => new Item()).ToArray();

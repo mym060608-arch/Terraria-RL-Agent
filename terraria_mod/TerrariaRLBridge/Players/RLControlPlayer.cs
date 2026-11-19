@@ -92,6 +92,9 @@ namespace TerrariaRLBridge.Players
                 CombatActive = Remote.CombatTick(out bool fire, out int aim, out bool dash, out int tick);
                 if (CombatActive) {
                     AimOffset = aim;
+                    // 原生 Update 在 SetControls 后用 delayUseItem 清除射击，UI 悬停又每帧置位。
+                    // 已通过安全检查的远程动作不依赖鼠标松开；保留 mouseInterface 保护手动 UI 操作。
+                    Player.delayUseItem = false;
                     Player.controlUseItem = fire;
                     // 双击由原生方向输入序列触发，不改坐标、速度或冲刺冷却。
                     if (dash && (tick == 1 || tick == 3)) Player.controlLeft = Player.controlRight = false;
