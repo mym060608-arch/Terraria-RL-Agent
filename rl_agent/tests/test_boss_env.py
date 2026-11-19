@@ -92,8 +92,8 @@ class BossTests(unittest.TestCase):
         self.assertEqual(len(submitted), 1)  # 过期输入不能重放
         self.assertGreaterEqual(reads, 4)  # 不能返回冻结的观测
 
-    def env(self):
-        env = BossEnv()
+    def env(self, **kwargs):
+        env = BossEnv(**kwargs)
         env.client = FakeClient()
         self.addCleanup(env.close)
         return env
@@ -126,6 +126,21 @@ class BossTests(unittest.TestCase):
         env.reset()
         env.damage = 50
         self.assertEqual(env.step([0]*5)[1], -1)
+
+    def test_damage_only_reward_ignores_boss_max_health_and_round_outcome(self):
+        from rl_agent.boss_rewards import DAMAGE_ONLY_BOSS_REWARD
+
+        for result in ("victory", "death", "timeout", "despawn"):
+            for prior_damage, expected_reward in ((0, 50), (50, 0)):
+                with self.subTest(result=result, prior_damage=prior_damage):
+                    env = self.env(reward_version=DAMAGE_ONLY_BOSS_REWARD)
+                    env.client.result = result
+                    env.reset()
+                    env.damage = prior_damage
+                    _, reward, terminated, truncated, _ = env.step([0] * 5)
+                    self.assertEqual(reward, expected_reward)
+                    self.assertEqual(truncated, result == "timeout")
+                    self.assertTrue(terminated or truncated)
 
     def test_ppo_smoke_and_checkpoint(self):
         from stable_baselines3 import PPO

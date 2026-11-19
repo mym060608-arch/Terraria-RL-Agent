@@ -9,9 +9,9 @@ from pathlib import Path
 import socket
 import threading
 import time
-from datetime import datetime
+from uuid import uuid4
 
-from training.archives import Archives, config, now
+from training.archives import Archives, atomic_json, config, now
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,7 +67,7 @@ class TrainingService:
                     archive["favorite"] = not archive.get("favorite", False)
                 self.archives.write(archive)
                 return dict(self.status, archives=self.archives.listing())
-            if command in ("new", "resume", "branch"):
+            if command in ("new", "resume", "branch", "evaluate"):
                 if busy:
                     raise ValueError("training_already_active")
                 steps = data.get("steps", 10000)
@@ -96,18 +96,23 @@ class TrainingService:
                     shutil.copy2(checkpoint, run / "pending.zip")
                     os.replace(run / "pending.zip", run / "last.zip")
                     checkpoint = run / "last.zip"
-                archive.update(state="connecting", requested_steps=steps)
-                self.archives.write(archive)
+                evaluating = command == "evaluate"
+                if not evaluating:
+                    archive.update(state="connecting", requested_steps=steps)
+                    self.archives.write(archive)
                 seconds = cfg["seconds"]
                 self.cancel.clear()
                 self.stop_kind = "stopped"
                 self.status = dict(state="connecting", steps=0, episodes=0, wins=0, reward=0., error="", reason="")
                 self.status.update(archive_id=archive["id"], archive_name=archive["name"], config=cfg)
+                if evaluating:
+                    self.status.update(mode="evaluation", target_episodes=10, mean_damage=0., mean_survival_seconds=0.)
                 logging.info('training_start command=%s steps=%s seconds=%s resume=%s', command, steps, seconds, checkpoint)
-                self.worker = threading.Thread(target=self.train, args=(steps, seconds, checkpoint), daemon=True)
+                self.worker = threading.Thread(target=self.train, args=(steps, seconds, checkpoint, evaluating), daemon=True)
                 self.worker.start()
             elif command in ("pause", "stop"):
-                if busy and not self.cancel.is_set():
+                # The worker may still be collecting garbage after publishing a final state.
+                if busy and self.status["state"] in ("connecting", "awaiting_authorization", "running", "waiting_game") and not self.cancel.is_set():
                     self.stop_kind = "paused" if command == "pause" else "stopped"
                     self.status['reason'] = str(data.get('reason') or ('user_pause' if command == 'pause' else 'user_stop'))[:200]
                     logging.info('training_stop_request reason=%s', self.status['reason'])
@@ -117,8 +122,9 @@ class TrainingService:
                 raise ValueError("unknown_command")
             return dict(self.status, service_version=2, service_root=str(self.root.resolve()), pid=os.getpid())
 
-    def train(self, steps, seconds, checkpoint):
+    def train(self, steps, seconds, checkpoint, evaluating=False):
         env = model = episodes = None
+        results = []
         run = self.archives.path(self.active_archive)
         cfg = self.archives.read(run)["config"]
         initial_steps = 0
@@ -147,18 +153,26 @@ class TrainingService:
                 with self.lock:
                     if not self.cancel.is_set():
                         self.status.update(state='waiting_game', reason='game_update_stall')
-            env = BossEnv(action_ticks=cfg["action_ticks"], ready_timeout=30, cancel=self.cancel, on_wait=waiting)
+            env = BossEnv(action_ticks=cfg["action_ticks"], ready_timeout=30, cancel=self.cancel,
+                          on_wait=waiting, reward_version=cfg["reward_version"])
             env.connect()  # 完成游戏端释放旧连接输入后，UI 才能重新授权。
             env.client.action_status()
-            model = PPO.load(checkpoint, env=env, device="cpu") if checkpoint else PPO(
-                "MlpPolicy", env, **cfg["ppo"], seed=cfg["seed"], device="cpu", verbose=0)
+            if evaluating:
+                model = PPO.load(checkpoint, device="cpu")
+            elif checkpoint:
+                model = PPO.load(checkpoint, env=env, device="cpu")
+            else:
+                model = PPO("MlpPolicy", env, **cfg["ppo"], seed=cfg["seed"], device="cpu", verbose=0)
             initial_steps = model.num_timesteps
-            episodes = Episodes(run / "episodes.csv")
             with self.lock:
                 if not self.cancel.is_set():
                     self.status["state"] = "awaiting_authorization"
-            model.learn(total_timesteps=steps, reset_num_timesteps=checkpoint is None,
-                        callback=[episodes, Progress()])
+            if evaluating:
+                self.evaluate(env, model, results)
+            else:
+                episodes = Episodes(run / "episodes.csv")
+                model.learn(total_timesteps=steps, reset_num_timesteps=checkpoint is None,
+                            callback=[episodes, Progress()])
         except InterruptedError:
             pass
         except Exception as exc:
@@ -172,7 +186,7 @@ class TrainingService:
                     env.close()
                 if episodes is not None:
                     episodes.file.close()
-                if model is not None:
+                if model is not None and not evaluating:
                     # 原子发布；写入失败不替换最近的有效检查点。
                     model.save(run / "pending.zip")
                     os.replace(run / "pending.zip", run / "last.zip")
@@ -182,16 +196,44 @@ class TrainingService:
                     self.status["error"] += f" save_failed: {exc}"
             with self.lock:
                 self.status["state"] = "error" if self.status["error"] else self.stop_kind if self.cancel.is_set() else "completed"
-                archive = self.archives.read(run)
-                archive.update(state=self.status["state"], last_trained=now(), error=self.status["error"])
                 try:
-                    self.archives.write(archive)
+                    if evaluating:
+                        report = run / f"evaluation-{uuid4().hex[:12]}.json"
+                        atomic_json(report, dict(self.status, model_steps=initial_steps, deterministic=True, rounds=results))
+                        self.status["evaluation_report"] = report.name
+                    else:
+                        archive = self.archives.read(run)
+                        archive.update(state=self.status["state"], last_trained=now(), error=self.status["error"])
+                        self.archives.write(archive)
                 except Exception as exc:
                     self.status.update(state="error", error=self.status["error"] + f" metadata_save_failed: {exc}")
                 logging.info('training_finished run=%s status=%s', run, json.dumps(self.status))
             # SB3 callbacks/env contain reference cycles; collect only after saving, never every idle poll.
             model = env = episodes = None
             gc.collect()
+
+    def evaluate(self, env, model, results):
+        for _ in range(self.status["target_episodes"]):
+            if self.cancel.is_set():
+                return
+            observation, _ = env.reset()
+            reward_total = 0.
+            while not self.cancel.is_set():
+                action, _ = model.predict(observation, deterministic=True)
+                observation, reward, terminated, truncated, info = env.step(action)
+                reward_total += reward
+                with self.lock:
+                    if not self.cancel.is_set():
+                        self.status.update(state="running", reason="")
+                    self.status["steps"] += 1
+                    if terminated or truncated:
+                        results.append(dict(result=info["result"], damage=info["damage"], seconds=info["ticks"] / 60))
+                        self.status.update(episodes=len(results), reward=reward_total,
+                                           wins=sum(r["result"] == "victory" for r in results),
+                                           mean_damage=sum(r["damage"] for r in results) / len(results),
+                                           mean_survival_seconds=sum(r["seconds"] for r in results) / len(results))
+                if terminated or truncated:
+                    break
 
 
 def serve(service, port=7779, shutdown=None):

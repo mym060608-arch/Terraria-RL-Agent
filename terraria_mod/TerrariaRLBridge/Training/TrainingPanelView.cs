@@ -23,7 +23,7 @@ public sealed partial class TrainingPanelSystem
     private TrainingButton closeButton, navNew, navArchive, navStatus;
     private TrainingButton weaponButton, stepMinus, stepPlus, stepShort, roundButton, createButton;
     private TrainingButton refreshButton, favoriteButton, sortButton, orderButton, stateButton, clearButton;
-    private TrainingButton prevButton, nextButton, resumeButton, branchButton, renameButton, detailButton;
+    private TrainingButton prevButton, nextButton, resumeButton, evaluateButton, branchButton, renameButton, detailButton;
     private TrainingButton statusActionButton;
     private TrainingButton detailPrev, detailNext, detailBack, confirmNameButton, cancelNameButton;
     private UIList archiveList;
@@ -110,6 +110,7 @@ public sealed partial class TrainingPanelSystem
         prevButton = Button(archiveTab, "上一页", () => { listPage--; listDirty = true; }, () => listPage <= 0 ? "已经是第一页" : null);
         nextButton = Button(archiveTab, "下一页", () => { listPage++; listDirty = true; }, () => (listPage + 1) * PageSize >= filtered.Count ? "已经是最后一页" : null);
         resumeButton = Button(archiveTab, "继续训练", () => QueueStart("resume", selectedId), () => StartReason("resume", selectedId));
+        evaluateButton = Button(archiveTab, "实战测试 (10 场)", () => QueueStart("evaluate", selectedId), () => StartReason("evaluate", selectedId));
         branchButton = Button(archiveTab, "创建分支", () => OpenNameDialog("branch"), () => StartReason("branch", selectedId));
         renameButton = Button(archiveTab, "重命名", () => OpenNameDialog("rename"), () => BusyReason() ?? SelectedReason());
         detailButton = Button(archiveTab, "查看详情", OpenDetails, SelectedReason);
@@ -218,11 +219,12 @@ public sealed partial class TrainingPanelSystem
         pageText.Left.Set(196, 0); pageText.Top.Set(pageY + 4, 0);
         prevButton.Left.Set(0, 0); prevButton.Top.Set(pageY, 0); prevButton.Width.Set(90, 0);
         nextButton.Left.Set(96, 0); nextButton.Top.Set(pageY, 0); nextButton.Width.Set(90, 0);
-        float actionW = Math.Max(40, (contentW - 18) / 4);
+        float actionW = Math.Max(40, (contentW - 24) / 5);
         resumeButton.Left.Set(0, 0); resumeButton.Top.Set(actionY, 0); resumeButton.Width.Set(actionW, 0);
         branchButton.Left.Set(actionW + 6, 0); branchButton.Top.Set(actionY, 0); branchButton.Width.Set(actionW, 0);
         renameButton.Left.Set((actionW + 6) * 2, 0); renameButton.Top.Set(actionY, 0); renameButton.Width.Set(actionW, 0);
         detailButton.Left.Set((actionW + 6) * 3, 0); detailButton.Top.Set(actionY, 0); detailButton.Width.Set(actionW, 0);
+        evaluateButton.Left.Set((actionW + 6) * 4, 0); evaluateButton.Top.Set(actionY, 0); evaluateButton.Width.Set(actionW, 0);
         BuildColumns(listWidth);
         archiveHeader.Columns = columns;
     }
@@ -296,7 +298,7 @@ public sealed partial class TrainingPanelSystem
     private bool LiveTraining => status is "connecting" or "awaiting_authorization" or "running" or "waiting_game";
     private bool LiveSaving => status == "saving" || queuedStop != null ||
         ((pendingCommand is "stop" or "pause") && LiveTraining);
-    private string StatusActionTitle() => LiveSaving ? "正在保存…" : LiveTraining ? "保存并结束训练" : "继续训练";
+    private string StatusActionTitle() => evaluating && LiveSaving ? "正在结束测试…" : LiveSaving ? "正在保存…" : LiveTraining ? (evaluating ? "结束实战测试" : "保存并结束训练") : "继续训练";
     private string StatusActionReason() {
         if (LiveSaving) return "正在保存，请等待";
         if (status is "offline" or "unknown") return "训练服务尚未连接";

@@ -47,6 +47,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private bool visible, owned, authorized, hookReady, inputHookReady, oldPause;
     private TimeSpan oldSleep;
     private string pendingCommand;
+    private bool evaluating;
     private readonly TrainingKeyDefaults keyDefaults = new();
     private long lastInput;
     private string windowState;
@@ -111,7 +112,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name);
+        if(intent.Command is "new" or "resume" or "branch" or "evaluate") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -133,7 +134,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         try {
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
-            owned = true; authorized = false;
+            owned = true; authorized = false; evaluating = command == "evaluate";
             Send(command,archiveId:archiveId,archiveName:archiveName);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
@@ -143,7 +144,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     {
         // 若状态请求在途，排队到其完成后发送，避免吞掉停止按钮。
         intents.Clear();
-        Notice(command == "pause" ? "正在暂停并保存，请稍候" : "正在停止并保存，请稍候");
+        Notice(evaluating ? "正在结束实战测试" : command == "pause" ? "正在暂停并保存，请稍候" : "正在停止并保存，请稍候");
         queuedStop = command;
         queuedReason ??= reason ?? (command == "pause" ? "user_pause" : "user_stop");
         Mod.Logger.Info($"[TrainingControl] stop_requested command={command} reason={queuedReason}");
@@ -217,7 +218,8 @@ public sealed partial class TrainingPanelSystem : ModSystem
                 else if(pendingCommand is "rename" or "favorite") {
                     Notice(pendingCommand=="rename" ? "重命名成功" : "收藏状态已更新");
                     if(pendingCommand=="rename") ShowTab(archiveTab);
-                } else if(pendingCommand is "new" or "resume" or "branch") Notice("训练请求已接受，正在连接游戏");
+                } else if(pendingCommand == "evaluate") Notice("实战测试请求已接受，正在连接游戏");
+                else if(pendingCommand is "new" or "resume" or "branch") Notice("训练请求已接受，正在连接游戏");
                 else if(DateTime.UtcNow>noticeUntil) message=TrainingPanelLogic.Text(data,"reason");
                 if(previousState!=status && status is "paused" or "stopped" or "completed" or "error") { refreshArchives=true; listDirty=true; }
 
@@ -226,8 +228,15 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     ModContent.GetInstance<BridgeSystem>().Actions.Disable(pendingCommand);
                     Restore();
                 }
-                if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n服务已连接 · {TrainingPanelLogic.StateName(status)}\n步数 {count}   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                if (data.TryGetProperty("steps", out var count)) {
+                    evaluating = TrainingPanelLogic.Text(data, "mode") == "evaluation";
+                    string name = data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无";
+                    string stateLabel = evaluating && status == "running" ? "实战测试中" : TrainingPanelLogic.StateName(status);
+                    string summary = evaluating
+                        ? $"实战 {data.GetProperty("episodes")}/{data.GetProperty("target_episodes")} 场  胜利 {data.GetProperty("wins")}  平均伤害 {TrainingPanelLogic.Number(data,"mean_damage"):F0}  平均存活 {TrainingPanelLogic.Number(data,"mean_survival_seconds"):F1} 秒"
+                        : $"步数 {count}   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}";
+                    statusText.SetText($"当前档案：{name}\n服务已连接 · {stateLabel}\n{summary}");
+                }
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();

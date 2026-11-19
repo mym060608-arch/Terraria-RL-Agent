@@ -8,6 +8,7 @@ from pathlib import Path
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from rl_agent.boss_env import BossEnv
+from rl_agent.boss_rewards import DAMAGE_ONLY_BOSS_REWARD, LEGACY_BOSS_REWARD
 
 
 class Episodes(BaseCallback):
@@ -55,10 +56,15 @@ def main():
     args = parser.parse_args()
     if args.timesteps < 1 or args.checkpoint_every < 1:
         parser.error("timesteps/checkpoint-every must be positive")
+    reward_version = DAMAGE_ONLY_BOSS_REWARD
+    if args.resume:
+        config_path = args.resume.parent / "config.json"
+        saved_config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+        reward_version = saved_config.get("reward_version", LEGACY_BOSS_REWARD)
     run = Path("runs") / ("boss-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     run.mkdir(parents=True)
-    (run / "config.json").write_text(json.dumps(vars(args), default=str, indent=2), encoding="utf-8")
-    env = BossEnv(args.port, args.action_ticks)
+    (run / "config.json").write_text(json.dumps(dict(vars(args), reward_version=reward_version), default=str, indent=2), encoding="utf-8")
+    env = BossEnv(args.port, args.action_ticks, reward_version=reward_version)
     episodes = Episodes(run / "episodes.csv")
     model = None
     try:
