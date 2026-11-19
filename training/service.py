@@ -16,6 +16,37 @@ from training.archives import Archives, config, now
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def learn_budget(model, steps, callbacks, cancel):
+    """SB3 rounds up to a rollout. Use a shorter final buffer for the exact remaining budget."""
+    size = model.n_steps
+    tail = steps % size
+    if steps > tail:
+        model.learn(total_timesteps=steps-tail, reset_num_timesteps=False, callback=callbacks)
+    if tail and not cancel.is_set():
+        original = model.rollout_buffer
+        try:
+            model.n_steps = tail
+            model.rollout_buffer = model.rollout_buffer_class(tail, model.observation_space, model.action_space,
+                device=model.device, gamma=model.gamma, gae_lambda=model.gae_lambda, n_envs=model.n_envs,
+                **model.rollout_buffer_kwargs)
+            model.learn(total_timesteps=tail, reset_num_timesteps=False, callback=callbacks)
+        finally:
+            model.n_steps, model.rollout_buffer = size, original
+
+
+def snapshot(run, model_steps):
+    import shutil
+    folder = run / "checkpoints"
+    folder.mkdir(exist_ok=True)
+    if folder.resolve() != run.resolve() / "checkpoints":
+        raise ValueError("invalid_checkpoint_directory")
+    target = folder / f"ppo_{model_steps}_steps.zip"
+    if not target.exists():
+        temporary = folder / (target.name + ".tmp")
+        shutil.copyfile(run / "last.zip", temporary)
+        temporary.rename(target)
+
+
 class TrainingService:
     def __init__(self, root=ROOT):
         self.root = Path(root)
@@ -75,6 +106,7 @@ class TrainingService:
                 if type(steps) is not int or not 1 <= steps <= 10000000 or seconds not in (10, 20, 30, 60):
                     raise ValueError("invalid_training_settings")
                 checkpoint = None
+                initial = 0
                 if command == "new":
                     cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"))
                     archive = self.archives.create(data.get("name", ""), cfg)
@@ -82,27 +114,35 @@ class TrainingService:
                     identity = data.get("archive_id") or self.active_archive
                     if not identity:
                         raise ValueError("no_saved_model_select_archive")
-                    source = self.archives.detail(identity)
-                    if not source["compatible"]:
-                        raise ValueError(source["incompatibility"])
-                    checkpoint = self.archives.path(identity) / "last.zip"
+                    path = self.archives.path(identity)
+                    source = self.archives.read(path)
                     cfg = source["config"]
+                    key = data.get("checkpoint", "last.zip") if command == "branch" else "last.zip"
+                    checkpoint = self.archives.checkpoints(path).get(key)
+                    if checkpoint is None:
+                        raise ValueError("checkpoint_not_found")
+                    initial, error, actual = self.archives.inspect(path, cfg, model_path=checkpoint)
+                    if error:
+                        raise ValueError(error)
+                    cfg["ppo"] = actual
+                    source["model_steps"] = initial
                     archive = self.archives.create(data.get("name", "") or source["name"] + " 分支", cfg, source) if command == "branch" else self.archives.read(self.archives.path(identity))
                 archive["config"] = cfg
                 self.active_archive = archive["id"]
                 run = self.archives.path(archive["id"])
                 if command == "branch":
+                    archive["source"]["checkpoint"] = key
                     import shutil
                     shutil.copy2(checkpoint, run / "pending.zip")
                     os.replace(run / "pending.zip", run / "last.zip")
                     checkpoint = run / "last.zip"
-                archive.update(state="connecting", requested_steps=steps)
+                archive.update(state="connecting", requested_steps=steps, target_steps=initial+steps)
                 self.archives.write(archive)
                 seconds = cfg["seconds"]
                 self.cancel.clear()
                 self.stop_kind = "stopped"
                 self.status = dict(state="connecting", steps=0, episodes=0, wins=0, reward=0., error="", reason="")
-                self.status.update(archive_id=archive["id"], archive_name=archive["name"], config=cfg)
+                self.status.update(archive_id=archive["id"], archive_name=archive["name"], config=cfg, additional_steps=steps, target_steps=initial+steps)
                 logging.info('training_start command=%s steps=%s seconds=%s resume=%s', command, steps, seconds, checkpoint)
                 self.worker = threading.Thread(target=self.train, args=(steps, seconds, checkpoint), daemon=True)
                 self.worker.start()
@@ -157,8 +197,7 @@ class TrainingService:
             with self.lock:
                 if not self.cancel.is_set():
                     self.status["state"] = "awaiting_authorization"
-            model.learn(total_timesteps=steps, reset_num_timesteps=checkpoint is None,
-                        callback=[episodes, Progress()])
+            learn_budget(model, steps, [episodes, Progress()], self.cancel)
         except InterruptedError:
             pass
         except Exception as exc:
@@ -176,6 +215,7 @@ class TrainingService:
                     # 原子发布；写入失败不替换最近的有效检查点。
                     model.save(run / "pending.zip")
                     os.replace(run / "pending.zip", run / "last.zip")
+                    snapshot(run, model.num_timesteps)
             except Exception as exc:
                 logging.exception("Checkpoint failed")
                 with self.lock:

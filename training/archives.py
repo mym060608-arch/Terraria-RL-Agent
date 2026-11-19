@@ -116,8 +116,22 @@ class Archives:
     def write(self, data):
         atomic_json(self.path(data["id"]) / "archive.json", data)
 
-    def inspect(self, path, cfg, *, full=True):
-        model_path = path / "last.zip"
+    @staticmethod
+    def checkpoints(path):
+        # 只接受服务端枚举的本档案文件。排除临时文件、链接及越界路径。
+        files = {}
+        latest = path / "last.zip"
+        if latest.is_file() and not latest.is_symlink() and latest.resolve().parent == path.resolve():
+            files["last.zip"] = latest
+        folder = path / "checkpoints"
+        if folder.is_dir() and folder.resolve() == path.resolve() / "checkpoints":
+            for file in sorted(folder.glob("*.zip")):
+                if file.is_file() and not file.is_symlink() and file.resolve().parent == folder.resolve():
+                    files["checkpoints/" + file.name] = file
+        return files
+
+    def inspect(self, path, cfg, *, full=True, model_path=None):
+        model_path = model_path if model_path is not None else path / "last.zip"
         if not model_path.exists():
             return None, "no_saved_model", None
         signature = (str(model_path), model_path.stat().st_mtime_ns, model_path.stat().st_size, json.dumps(cfg, sort_keys=True), full)
@@ -217,6 +231,11 @@ class Archives:
             data["last_trained"] = datetime.fromtimestamp((path / "last.zip").stat().st_mtime, timezone.utc).isoformat()
         if data.get("state") in ("running", "connecting"):
             data["state"] = "interrupted_or_active"
+        if not full:
+            data["checkpoints"] = []
+            for key, file in self.checkpoints(path).items():
+                count, issue, _ = self.inspect(path, data["config"], full=False, model_path=file)
+                data["checkpoints"].append(dict(key=key, steps=count, error=issue))
         return data
 
     def listing(self):

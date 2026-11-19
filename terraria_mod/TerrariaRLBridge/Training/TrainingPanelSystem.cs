@@ -43,7 +43,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private Task<JsonElement> pending;
     private DateTime nextPoll;
     private string status = "unknown", message = "等待连接本地 Python 服务";
-    private int steps = 10000, seconds = 30;
+    private int seconds = 30;
     private bool visible, owned, authorized, hookReady, inputHookReady, oldPause;
     private TimeSpan oldSleep;
     private string pendingCommand;
@@ -100,7 +100,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private void QueueStart(string command, string id=null, bool current=false, string name=null) {
         string reason=StartReason(command,id,current);
         if(reason!=null) { Notice(reason); return; }
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current))) { Notice("已有操作排队"); return; }
+        var budgetInput = command == "branch" ? branchSteps : stepInput;
+        if(!TrainingPanelLogic.TrySteps(budgetInput.Value, out int steps)) { Notice("新增步数须为 1 至 10000000 的整数"); return; }
+        string checkpoint = command == "branch" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint))) { Notice("已有操作排队"); return; }
         TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
@@ -111,7 +114,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name);
+        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -119,7 +122,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
         }
     }
-    private void Start(string command, string archiveId, bool current, string archiveName)
+    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint)
     {
         string blocked=StartReason(command,archiveId,current);
         if(blocked!=null) { Notice(blocked); return; }
@@ -134,7 +137,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command,archiveId:archiveId,archiveName:archiveName);
+            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
@@ -154,10 +157,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null)
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip")
     {
         pendingCommand = command;
-        pending = Request(new { command, steps, seconds, reason, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
+        pending = Request(new { command, steps, seconds, checkpoint, reason, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
     private static async Task<JsonElement> Request(object payload)
     {
@@ -227,7 +230,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     Restore();
                 }
                 if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n服务已连接 · {TrainingPanelLogic.StateName(status)}\n步数 {count}   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n服务已连接 · {TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();

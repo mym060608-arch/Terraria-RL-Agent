@@ -8,6 +8,10 @@ namespace TerrariaRLBridge.Training;
 // 与 UI 共用的状态判断和列表查询；不依赖游戏、不读取模型。
 public static class TrainingPanelLogic
 {
+    public const int MaxAdditionalSteps = 10_000_000;
+    public static bool TrySteps(string text, out int steps) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out steps) && steps is >= 1 and <= MaxAdditionalSteps;
+
     public static bool Busy(string state) => state is "connecting" or "awaiting_authorization" or "running" or "waiting_game" or "saving";
     public static string StateName(string state) => state switch {
         "idle" => "待命", "connecting" => "连接中", "awaiting_authorization" => "等待授权", "running" => "训练中",
@@ -26,6 +30,7 @@ public static class TrainingPanelLogic
             if (!current) {
                 var item = archives.FirstOrDefault(a => Text(a,"id") == id);
                 if (item.ValueKind == JsonValueKind.Undefined) return "所选档案不在列表，请刷新";
+                if (command == "branch" && Child(item,"checkpoints") is { ValueKind: JsonValueKind.Array } choices && choices.EnumerateArray().Any(c => Text(c,"error")=="")) return null;
                 if (!Flag(item,"compatible")) return "不可加载：" + Text(item,"incompatibility");
             }
         }
@@ -111,7 +116,7 @@ public static class TrainingPanelLogic
     }
 }
 
-public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false);
+public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip");
 public sealed class PanelIntentQueue
 {
     public PanelIntent Pending { get; private set; }

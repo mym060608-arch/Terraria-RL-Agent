@@ -160,5 +160,9 @@ Check(cut.Length <= 10 && cut.EndsWith("…"), "long text is truncated with an e
 Check(TrainingPanelLogic.Fit("a\U0001F600", 25, 1, MeasureTest) == "a…", "truncation never leaves a lone surrogate");
 Check(TrainingPanelLogic.Fit("😀😀", 10, 1, MeasureTest) == "…", "a single wide element still yields a usable label");
 
+foreach (var invalid in new[]{"", "0", "-1", "1.2", "1e3", "10000001", "999999999999"})
+    Check(!TrainingPanelLogic.TrySteps(invalid,out _), "reject invalid additional budget " + invalid);
+foreach (int n in new[]{1, 131, 90000, 10000000})
+    Check(TrainingPanelLogic.TrySteps(n.ToString(),out var parsed) && parsed==n, "additional budget passes unchanged " + n);
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

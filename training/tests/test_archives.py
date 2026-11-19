@@ -60,6 +60,36 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(service.archives.detail(first)['favorite'])
             self.assertEqual(service.archives.detail(first)['name'], 'renamed')
 
+    def test_named_branch_from_specific_checkpoint_exact_additional_budget(self):
+        from stable_baselines3 import PPO
+        with tempfile.TemporaryDirectory() as root, patch('rl_agent.boss_env.BossEnv', side_effect=fake_env):
+            service = TrainingService(root)
+            def run(command, **settings):
+                result = service.request(dict(command=command, **settings))
+                service.worker.join(30)
+                self.assertEqual(service.status['state'], 'completed', service.status)
+                return result['archive_id']
+            origin = run('new', steps=128)
+            run('resume', steps=1, archive_id=origin)
+            source = service.archives.path(origin)
+            self.assertEqual(PPO.load(source/'last.zip').num_timesteps, 129)
+            key = 'checkpoints/ppo_128_steps.zip'
+            def hashes():
+                return {p.relative_to(source): hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in source.rglob('*') if p.is_file()}
+            before = hashes()
+            for invalid in ('../last.zip', 'checkpoints/absent.zip', str(source/'last.zip')):
+                with self.assertRaisesRegex(ValueError, 'checkpoint_not_found'):
+                    service.request(dict(command='branch', archive_id=origin, checkpoint=invalid, steps=1))
+            choices = service.request(dict(command='archives'))['archives'][0]['checkpoints']
+            self.assertEqual(next(c['steps'] for c in choices if c['key'] == key), 128)
+            branch = run('branch', steps=131, archive_id=origin, checkpoint=key, name='指定检查点分支')
+            detail = service.archives.detail(branch)
+            self.assertEqual((detail['source']['checkpoint'], detail['inherited_steps']), (key, 128))
+            self.assertEqual((detail['requested_steps'], detail['target_steps'], detail['model_steps']), (131, 259, 259))
+            self.assertEqual(PPO.load(service.archives.path(branch)/'last.zip').n_steps, 128)
+            self.assertEqual(hashes(), before)
+
     def test_timestamp_identity_format_and_same_millisecond_suffix(self):
         from datetime import datetime
         with tempfile.TemporaryDirectory() as root:
