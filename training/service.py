@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime
 
-from training.archives import Archives, config, now
+from training.archives import Archives, config, now, environment
 from rl_agent.boss_reward import reward_parameters
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,7 +110,8 @@ class TrainingService:
                 initial = 0
                 if command == "new":
                     cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"),
-                                 data.get("reward_version") or "boss-v2")
+                                 data.get("reward_version") or "boss-v2",
+                                 data.get("time_of_day", "day"), data.get("weather", "clear"))
                     archive = self.archives.create(data.get("name", ""), cfg)
                 else:
                     identity = data.get("archive_id") or self.active_archive
@@ -133,6 +134,12 @@ class TrainingService:
                         # 只改变独立分支配置；来源档案及已完成回合永不重写。
                         cfg = dict(cfg, reward_version=requested_reward,
                                    reward_params=reward_parameters(requested_reward))
+                    if command == "branch":
+                        cfg = dict(cfg, **environment(data.get("time_of_day") or cfg["time_of_day"],
+                                                      data.get("weather") or cfg["weather"]))
+                    if command == "resume" and any(data.get(k) is not None and data[k] != cfg[k]
+                                                    for k in ("time_of_day", "weather")):
+                        raise ValueError("environment_change_requires_new_branch")
                     cfg["ppo"] = actual
                     source["model_steps"] = initial
                     archive = self.archives.create(data.get("name", "") or source["name"] + " 分支", cfg, source) if command == "branch" else self.archives.read(self.archives.path(identity))
@@ -164,7 +171,7 @@ class TrainingService:
                     self.cancel.set()
             elif command != "status":
                 raise ValueError("unknown_command")
-            return dict(self.status, service_version=3, service_root=str(self.root.resolve()), pid=os.getpid())
+            return dict(self.status, service_version=4, service_root=str(self.root.resolve()), pid=os.getpid())
 
     def train(self, steps, seconds, checkpoint):
         env = model = episodes = None

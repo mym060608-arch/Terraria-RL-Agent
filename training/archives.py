@@ -42,7 +42,14 @@ PRESETS = {
 VERSIONS = dict(observation_version="boss-12-v1", action_version="boss-multidiscrete-v1", reward_version="boss-v1")
 
 
-def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v2"):
+def environment(time_of_day="day", weather="clear"):
+    if time_of_day not in ("day", "night") or weather not in ("clear", "rain"):
+        raise ValueError("invalid_training_environment")
+    return dict(time_of_day=time_of_day, weather=weather)
+
+
+def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v2",
+           time_of_day="day", weather="clear"):
     if boss != "king_slime":
         raise ValueError("boss_unavailable")
     if preset not in PRESETS:
@@ -52,6 +59,7 @@ def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-
                 ppo=dict(n_steps=128, batch_size=64, n_epochs=4, learning_rate=0.0003,
                          gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.0,
                          vf_coef=0.5, max_grad_norm=0.5))
+    cfg.update(environment(time_of_day, weather))
     cfg.update(reward_version=reward_version, reward_params=reward_parameters(reward_version))
     return cfg
 
@@ -107,6 +115,9 @@ class Archives:
         if meta.exists():
             data = json.loads(meta.read_text(encoding="utf-8"))
             self.identity(path)
+            data["config"].setdefault("boss_id", "king_slime")
+            data["config"].setdefault("time_of_day", "day")
+            data["config"].setdefault("weather", "clear")
             return data
         old = json.loads((path / "config.json").read_text(encoding="utf-8")) if (path / "config.json").exists() else {}
         cfg = config(old.get("seconds", 30), reward_version="boss-v1")
@@ -142,6 +153,7 @@ class Archives:
             return self.cache[signature]
         model = None
         try:
+            environment(cfg.get("time_of_day", "day"), cfg.get("weather", "clear"))
             for key, value in VERSIONS.items():
                 if key != "reward_version" and cfg.get(key) != value:
                     raise ValueError("incompatible_" + key)

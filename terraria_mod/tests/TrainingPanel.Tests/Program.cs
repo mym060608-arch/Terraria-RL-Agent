@@ -169,5 +169,10 @@ rewardQueue.Enqueue(new PanelIntent("branch", "source", Steps: 90000, Checkpoint
 var rewardIntent = rewardQueue.Take();
 Check(rewardIntent.RewardVersion == "boss-v2" && rewardIntent.Steps == 90000 && rewardIntent.Checkpoint.Contains("10000"), "branch queue keeps explicit reward version and checkpoint budget");
 Check(new PanelIntent("resume", "old").RewardVersion == null, "resume does not override archived reward version");
+var environmentQueue = new PanelIntentQueue();
+environmentQueue.Enqueue(new PanelIntent("branch", "source", TimeOfDay: "night", Weather: "rain"));
+var environmentIntent = environmentQueue.Take();
+Check(environmentIntent.TimeOfDay == "night" && environmentIntent.Weather == "rain", "queued branch captures independent environment choices");
+Check(new PanelIntent("resume", "old").TimeOfDay == null && new PanelIntent("resume", "old").Weather == null, "resume leaves environment to archive");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

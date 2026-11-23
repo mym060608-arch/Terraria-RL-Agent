@@ -44,7 +44,9 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private DateTime nextPoll;
     private string status = "unknown", message = "等待连接本地 Python 服务";
     private int seconds = 30;
-    private bool rewardV2Available;
+    private bool rewardV2Available, environmentAvailable;
+    private string timeOfDay = "day", weather = "clear", branchTime = "day", branchWeather = "clear";
+    private string activeTime = "day", activeWeather = "clear";
     private bool visible, owned, authorized, hookReady, inputHookReady, oldPause;
     private TimeSpan oldSleep;
     private string pendingCommand;
@@ -106,7 +108,8 @@ public sealed partial class TrainingPanelSystem : ModSystem
         string checkpoint = command == "branch" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
         string rewardVersion = command == "branch" ? branchReward : command == "new" ? "boss-v2" : null;
         if(rewardVersion == "boss-v2" && !rewardV2Available) { Notice("奖励 V2 需要重启新版训练服务，连接后再试"); return; }
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion))) { Notice("已有操作排队"); return; }
+        if(!environmentAvailable) { Notice("请重启新版 Python 训练服务以支持时间和天气配置"); return; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command == "branch" ? branchTime : timeOfDay, command == "resume" ? null : command == "branch" ? branchWeather : weather))) { Notice("已有操作排队"); return; }
         TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
@@ -117,7 +120,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion);
+        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -125,7 +128,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
         }
     }
-    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion)
+    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion, string selectedTime, string selectedWeather)
     {
         string blocked=StartReason(command,archiveId,current);
         if(blocked!=null) { Notice(blocked); return; }
@@ -140,7 +143,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion);
+            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion,selectedTime:selectedTime,selectedWeather:selectedWeather);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
@@ -160,10 +163,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null)
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null)
     {
         pendingCommand = command;
-        pending = Request(new { command, steps, seconds, checkpoint, reason, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
+        pending = Request(new { command, steps, seconds, checkpoint, reason, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
     private static async Task<JsonElement> Request(object payload)
     {
@@ -203,7 +206,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (pending?.IsCompleted == true) {
             try {
                 var data = pending.GetAwaiter().GetResult();
-                if(data.TryGetProperty("service_version", out var serviceVersion)) rewardV2Available = serviceVersion.GetInt32() >= 3;
+                if(data.TryGetProperty("service_version", out var serviceVersion)) { rewardV2Available = serviceVersion.GetInt32() >= 3; environmentAvailable = serviceVersion.GetInt32() >= 4; }
                 if (data.TryGetProperty("archives", out var list)) {
                     archives.Clear(); archives.AddRange(list.EnumerateArray().Select(a => a.Clone()));
                     listDirty=true;
@@ -213,6 +216,8 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     activeSeconds = cfg.GetProperty("seconds").GetInt32();
                     activeLoadout = cfg.GetProperty("loadout_id").GetString();
                     activeBoss = cfg.GetProperty("boss_id").GetString();
+                    activeTime = cfg.TryGetProperty("time_of_day", out var tod) ? tod.GetString() : "day";
+                    activeWeather = cfg.TryGetProperty("weather", out var wet) ? wet.GetString() : "clear";
                 }
                 string previousState=status;
                 status = data.GetProperty("state").GetString();
@@ -238,7 +243,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();
-                    string result = ModContent.GetInstance<BossArenaSystem>().Start(activeSeconds, true, activeLoadout, activeBoss);
+                    string result = ModContent.GetInstance<BossArenaSystem>().Start(activeSeconds, true, activeLoadout, activeBoss, activeTime, activeWeather);
                     if (!result.StartsWith("armed_")) { message = result; Halt("stop"); }
                     else { authorized = true; Main.autoPause = false; Main.instance.InactiveSleepTime = TimeSpan.Zero; }
                 }
@@ -250,7 +255,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     }
                 }
             } catch (Exception ex) {
-                status = "offline"; rewardV2Available = false; Notice("服务不可用：" + ex.Message); intents.Clear();
+                status = "offline"; rewardV2Available = environmentAvailable = false; Notice("服务不可用：" + ex.Message); intents.Clear();
                 if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
                 statusText.SetText("Python 服务未连接");
                 Mod.Logger.Warn("[TrainingControl] control_channel_disconnected " + ex);
@@ -294,5 +299,5 @@ public sealed partial class TrainingPanelSystem : ModSystem
         }, InterfaceScaleType.UI));
     }
     public override void OnWorldUnload() { if (owned) Halt("stop", "world_unloaded"); Restore(); TrainingTextInput.Active?.Blur(); intents.Clear(); visible = false; }
-    public override void Unload() { TrainingTextInput.Active?.Blur(); Restore(); Players.RLControlPlayer.BackgroundPermission = () => false; IL_Main.DoUpdate -= AllowBackground; IL_Player.Update -= BackgroundControls; ui = null; key = null; }
+    public override void Unload() { BossArchiveIcon.Clear(); TrainingTextInput.Active?.Blur(); Restore(); Players.RLControlPlayer.BackgroundPermission = () => false; IL_Main.DoUpdate -= AllowBackground; IL_Player.Update -= BackgroundControls; ui = null; key = null; }
 }

@@ -34,9 +34,10 @@ public sealed class BossArenaSystem : ModSystem
     private string session = "";
     private RemoteActions Actions => ModContent.GetInstance<BridgeSystem>().Actions;
 
-    public string Start(int seconds, bool training = false, string loadoutId = "musket", string bossId = "king_slime")
+    public string Start(int seconds, bool training = false, string loadoutId = "musket", string bossId = "king_slime", string timeOfDay = "day", string weather = "clear")
     {
         if (Active) return "already_active";
+        if (timeOfDay is not ("day" or "night") || weather is not ("clear" or "rain")) return "invalid_training_environment";
         if (bossId != scenario.Id) return "boss_unavailable";
         if (loadoutId is not ("musket" or "undertaker")) return "loadout_unavailable";
         loadout = loadoutId == "undertaker" ? BossLoadout.Undertaker : BossLoadout.Musket;
@@ -65,6 +66,7 @@ public sealed class BossArenaSystem : ModSystem
         Episode = new BossEpisode(); Episode.Arm(seconds * 60);
         revocation = Actions.Revocation; session = Guid.NewGuid().ToString("N");
         armedAt = Stopwatch.GetTimestamp(); delay = 180;
+        if (training) ModContent.GetInstance<TrainingEnvironmentSystem>().Begin(timeOfDay, weather);
         Publish("armed");
         return "armed_close_chat_within_15s_fixed_loadout_replaces_test_character_items";
     }
@@ -165,6 +167,7 @@ public sealed class BossArenaSystem : ModSystem
     public void Stop(string reason)
     {
         if (!Active) return;
+        ModContent.GetInstance<TrainingEnvironmentSystem>().End();
         Episode.Stop(reason); Cleanup(); boss = null;
         Actions.Disable(reason);
         trainee?.GetModPlayer<RLControlPlayer>().ReleaseRemote();

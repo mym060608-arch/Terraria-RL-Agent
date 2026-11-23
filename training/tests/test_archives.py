@@ -19,6 +19,39 @@ def fake_env(**kwargs):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_environment_persistence_branch_resume_and_legacy(self):
+        with tempfile.TemporaryDirectory() as root, patch('threading.Thread.start'):
+            service = TrainingService(root)
+            for tod in ("day", "night"):
+                for weather in ("clear", "rain"):
+                    result = service.request(dict(command="new", time_of_day=tod, weather=weather))
+                    identity = result['archive_id']
+                    path = service.archives.path(identity)
+                    self.assertEqual(service.archives.read(path)['config']['time_of_day'], tod)
+                    self.assertEqual(service.archives.read(path)['config']['weather'], weather)
+            (path/'last.zip').write_bytes(b'test checkpoint never deserialized')
+            before = {p.name: p.read_bytes() for p in path.iterdir() if p.is_file()}
+            with patch.object(service.archives, 'inspect', return_value=(12, '', config()['ppo'])):
+                inherited = service.request(dict(command="branch", archive_id=identity))
+                self.assertEqual(inherited['config']['weather'], 'rain')
+                changed = service.request(dict(command="branch", archive_id=identity, time_of_day="day", weather="clear"))
+                self.assertEqual(changed['config']['time_of_day'], 'day')
+                self.assertEqual(changed['config']['weather'], 'clear')
+                self.assertEqual(before, {p.name:p.read_bytes() for p in path.iterdir() if p.is_file()})
+                resumed = service.request(dict(command="resume", archive_id=identity))
+                self.assertEqual((resumed['config']['time_of_day'], resumed['config']['weather']), ('night','rain'))
+                with self.assertRaisesRegex(ValueError, 'environment_change_requires_new_branch'):
+                    service.request(dict(command="resume", archive_id=identity, weather="clear"))
+                old = service.archives.read(path)
+                del old['config']['time_of_day']; del old['config']['weather']; del old['config']['boss_id']
+                service.archives.write(old)
+                resumed = service.request(dict(command="resume", archive_id=identity))
+                self.assertEqual((resumed['config']['time_of_day'],resumed['config']['weather'],resumed['config']['boss_id']),('day','clear','king_slime'))
+            for values in ({'time_of_day':'dawn'}, {'weather':'storm'}):
+                with self.assertRaisesRegex(ValueError, 'invalid_training_environment'):
+                    service.request(dict(command="new", **values))
+
+
     def test_reward_version_branch_isolation_and_resume(self):
         with tempfile.TemporaryDirectory() as root, patch('rl_agent.boss_env.BossEnv', side_effect=fake_env):
             service = TrainingService(root)

@@ -86,7 +86,21 @@ var furniture=Main.tile[layout.SpawnX+1,layout.GroundY];furniture.TileType=21;fu
 var brick=Main.tile[layout.SpawnX+2,layout.GroundY];brick.TileType=38;brick.HasTile=true;
 Main.dayTime=false;Main.time=100; maintenance.PreUpdateWorld();
 Check(!tomb.HasTile && furniture.HasTile && furniture.TileType==21 && brick.HasTile && brick.TileType==38,"only tombstone tiles cleared, furniture and floor preserved");
-Main.time++;maintenance.PostUpdateWorld();Check(Main.dayTime && Main.time==27000,"training noon held before and after update");
+Main.time++;maintenance.PostUpdateWorld();Check(!Main.dayTime && Main.time==101,"idle training world time flows normally");
+var environment = new TrainingEnvironmentSystem();
+foreach (string tod in new[]{"day", "night"}) foreach (string weather in new[]{"clear", "rain"}) {
+ Main.dayTime=false; Main.time=123; Main.raining=true; Main.rainTime=987; Main.maxRaining=.3f;
+ environment.Begin(tod, weather);
+ for(int round=0;round<4;round++) {
+  Main.time=0; Main.raining=false; Main.rainTime=0; Main.maxRaining=0;
+  environment.PreUpdateTime(); environment.PostUpdateTime(); environment.PreUpdateWorld(); environment.PostUpdateWorld();
+  Check(Main.dayTime==(tod=="day") && Main.time==(tod=="day"?27000:16200) && Main.raining==(weather=="rain") && Main.maxRaining==(weather=="rain"?.6f:0), "environment held " + tod + weather + round);
+ }
+ environment.End(); environment.End();
+ Check(!Main.dayTime && Main.time==123 && Main.raining && Main.rainTime==987 && Main.maxRaining==.3f,"session restores snapshot " + tod + weather);
+ Main.time++; environment.PreUpdateTime(); Check(Main.time==124,"time unlocked after stop");
+}
+environment.Begin("night","rain"); environment.OnWorldUnload(); Check(Main.time==124,"unload releases environment");
 var arena=ModContent.GetInstance<BossArenaSystem>();arena.Active=true;var blocker=new TrainingTombstones();
 foreach(int type in new[]{43,201,202,203,204,205,527,528,529,530,531}) {
  var proj=new Projectile{type=type};blocker.OnSpawn(proj,null);Check(!proj.active,"death tombstone projectile suppressed "+type);
@@ -101,6 +115,7 @@ for(int i=0;i<4;i++) maintenance.PreUpdateWorld();
 Check(!far.HasTile,"incremental cleanup reaches far tombstone");
 system.ClearWorld(); Main.time=99;Main.dayTime=false;tomb.HasTile=true;tomb.TileType=85;maintenance.ClearWorld();maintenance.PreUpdateWorld();maintenance.PostUpdateWorld();
 var normalWorld=new Projectile{type=43};blocker.OnSpawn(normalWorld,null);
+environment.Begin("day","rain"); environment.PreUpdateTime();
 Check(Main.time==99 && !Main.dayTime && tomb.HasTile && normalWorld.active,"ordinary world time tiles and tombstones untouched");
 Console.WriteLine($"TOTAL {count} passed, 0 failed; game APIs are stubs");
 

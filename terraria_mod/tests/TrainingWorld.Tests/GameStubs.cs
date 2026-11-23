@@ -6,7 +6,7 @@ namespace Terraria {
  public static class Main {
   public static Terraria.IO.WorldFileData ActiveWorldFileData = new();
   public static int maxTilesX, maxTilesY, spawnTileX, spawnTileY, dungeonX, dungeonY;
-  public static int netMode,myPlayer; public static Player LocalPlayer=new(); public static bool dayTime; public static double time;
+  public static int netMode,myPlayer; public static Player LocalPlayer=new(); public static bool dayTime; public static double time; public static bool raining, gameMenu; public static double rainTime; public static float maxRaining;
   public static double worldSurface, rockLayer;
   public static Tilemap tile = new();
   public static void AnglerQuestSwap() { }
@@ -61,6 +61,7 @@ namespace Terraria.ModLoader {
  public class ModSystem {
   public Mod Mod = new();
   public virtual void ClearWorld() {} public virtual void OnWorldUnload() {} public virtual void PreWorldGen() {}
+  public virtual void PreUpdateTime() {} public virtual void PostUpdateTime() {} public virtual void Unload() {}
   public virtual void PreUpdateWorld() {} public virtual void PostUpdateWorld() {}
   public virtual void ModifyWorldGenTasks(List<Terraria.WorldBuilding.GenPass> tasks, ref double weight) {}
   public virtual void PostWorldGen() {} public virtual void SaveWorldData(IO.TagCompound tag) {} public virtual void LoadWorldData(IO.TagCompound tag) {}

@@ -10,17 +10,10 @@ public sealed class TrainingWorldMaintenance : ModSystem
 {
     private int ticks, cursor;
     public override void ClearWorld() { ticks = cursor = 0; }
-    public override void PostUpdateWorld()
-    {
-        if (Main.netMode == NetmodeID.SinglePlayer && ModContent.GetInstance<TrainingWorldSystem>().IsTrainingWorld)
-        { Main.dayTime = true; Main.time = 27000; }
-    }
     public override void PreUpdateWorld()
     {
         var layout = ModContent.GetInstance<TrainingWorldSystem>().Layout;
         if (layout == null || Main.netMode != NetmodeID.SinglePlayer) return;
-        Main.dayTime = true;
-        Main.time = 27000; // 原版白天 54000 ticks 的中点；每帧固定，无跨昼夜事件。
         // 每帧固定预算扫描全图，远处旧墓碑也会被清除。
         for (int i = 0; i < 8192; i++) {
             int index = cursor++ % (layout.Width * layout.Height);

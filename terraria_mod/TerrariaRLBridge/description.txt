@@ -1,56 +1,16 @@
-# Terraria RL Bridge
+Terraria RL Bridge — 让 AI 在 Terraria 中学习战斗。
 
-**让 AI 在 Terraria 中学习战斗。**
+连接游戏状态观测、TCP 动作控制与本地 Python PPO 工具。目前主要支持史莱姆王：专用训练场自动重置回合、恢复角色与装备，支持火枪 / 夺命枪预设。
 
-Terraria RL Bridge 是一个基于 tModLoader 的强化学习实验工具，将 Terraria 游戏环境与 Python 强化学习框架连接起来，让 AI 智能体通过反复尝试，自主学习移动、躲避和 Boss 战斗策略。
+游戏内面板提供训练档案新建、搜索、排序、收藏、重命名、检查点分支及续训，保留奖励 V1 / V2 和新增步数配置；档案列表显示史莱姆王原版小地图头部图标。
 
-### 主要功能
+新建与分支可独立选择白天（正午）/ 夜晚（午夜）和晴天 / 雨天；训练期间锁定，自动重置后保持，续训恢复档案配置。旧档案默认白天晴天。训练结束恢复原时间、雨量状态及原版变化机制。
 
-- **游戏状态观测**：实时获取玩家、敌人、武器和运动状态。
-- **AI 动作控制**：允许外部强化学习智能体控制角色行动。
-- **Boss 自动训练场**：自动刷新 Boss、恢复角色状态，支持重复训练。
-- **游戏内训练面板**：创建、命名、管理训练任务，并加载已有模型继续训练。
-- **PPO 强化学习**：通过本地 Python 训练程序优化战斗策略。
-- **训练数据记录**：本地保存模型检查点、训练日志及评估结果。
+支持授权后台训练、暂停保存、保存并结束与急停，本地保存模型检查点和训练日志。
 
-### 当前开发进度
+使用要求：订阅 Mod 后仍需从项目仓库安装配套 Python 工具及依赖。使用专用软核角色 RLTraining 和种子 rltraining-arena-v1 的单人训练世界；训练会替换角色装备与基础属性。关闭自动暂停，默认 P 打开面板、NumPad3 急停（可修改按键）。更新后请重启新版 Python 服务。
 
-目前主要支持史莱姆王（King Slime）战斗训练。更多 Boss、装备配置与训练策略正在逐步扩展。
+当前未适配其他 Boss。项目持续开发中。
+源码与说明：https://github.com/mym060608-arch/Terraria-RL-Agent
 
-### 使用说明
-
-订阅本 Mod 后，需要从 GitHub 获取配套的 Python 训练工具并配置本地运行环境。
-
-Steam Workshop 负责安装游戏内 Mod，不包含完整的 Python 训练环境。
-
-项目仍在持续开发中，部分功能可能发生变化。
-
----
-
-# English
-
-**Teach AI to fight in Terraria.**
-
-Terraria RL Bridge is a reinforcement learning toolkit built with tModLoader. It connects Terraria to Python-based RL algorithms, allowing AI agents to learn movement, dodging, and combat strategies through repeated gameplay.
-
-### Features
-
-- Real-time observation of player, enemy, weapon, and movement states
-- External AI agent control
-- Automated Boss training arena and episode resets
-- In-game training session management
-- PPO reinforcement learning integration
-- Local checkpoints, training logs, and evaluation data
-
-### Current Status
-
-Training currently focuses on King Slime. Support for additional bosses, equipment configurations, and training strategies is planned.
-
-### Requirements
-
-The companion Python training toolkit and local dependencies are required for reinforcement learning.
-
-This mod is under active development.
-
-**Source Code & Documentation:**  
-[Insert GitHub repository URL]
+English: Local Python PPO bridge for King Slime, with automatic episode resets, archive management, checkpoint branches/resume, V1/V2 rewards and vanilla Boss map icons. Choose day/night and clear/rain independently; settings persist in archives and across resets. Ending training restores prior time/rain and vanilla progression. Includes background training, save/stop and emergency stop. Requires the companion Python toolkit, a dedicated softcore RLTraining character and a single-player rltraining-arena-v1 world. Training replaces character equipment/stats. P opens the panel; NumPad3 stops control. Restart the updated Python service after upgrading. Other bosses are not yet supported.

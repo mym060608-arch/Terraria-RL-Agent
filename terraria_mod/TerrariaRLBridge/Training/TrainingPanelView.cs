@@ -22,7 +22,8 @@ public sealed partial class TrainingPanelSystem
     private TrainingTextInput renameInput, stepInput, branchSteps;
     private UIElement branchOptions;
     private TrainingButton checkpointButton;
-    private TrainingButton branchRewardButton;
+    private TrainingButton branchRewardButton, timeButton, weatherButton, branchTimeButton, branchWeatherButton;
+    private string SettingsReason() => BusyReason() ?? (intents.Pending != null ? "请求已排队" : null);
     private string branchReward = "boss-v1";
     private UIText branchBudget;
     private JsonElement[] checkpoints = Array.Empty<JsonElement>();
@@ -94,6 +95,9 @@ public sealed partial class TrainingPanelSystem
         addTenThousand = Button(newTab, "+10000", () => AddSteps(10000));
         addFiftyThousand = Button(newTab, "+50000", () => AddSteps(50000));
         roundButton = Button(newTab, "回合 10/20/30/60 秒", () => seconds = seconds == 10 ? 20 : seconds == 20 ? 30 : seconds == 30 ? 60 : 10);
+        timeButton = Button(newTab, "", () => timeOfDay = timeOfDay == "day" ? "night" : "day", SettingsReason);
+        weatherButton = Button(newTab, "", () => weather = weather == "clear" ? "rain" : "clear", SettingsReason);
+        weaponButton.DisabledReason = roundButton.DisabledReason = SettingsReason;
         createButton = Button(newTab, "创建并开始", () => QueueStart("new"), () => StartReason("new", null));
         newHint = Label(newTab, new UIText("仅专用训练世界 / RLTraining 软核角色；开始会替换装备与属性", .75f));
         nameInput = Input(newTab, "输入训练名称，Enter 确认 / Esc 取消");
@@ -138,13 +142,16 @@ public sealed partial class TrainingPanelSystem
         renameInput = Input(renameTab, "输入名称");
         renameInput.Confirmed = ConfirmName;
         renameInput.Cancelled = CancelName;
-        branchOptions = new UIElement(); branchOptions.Width.Set(0,1); branchOptions.Height.Set(107,0); branchOptions.Top.Set(80,0);
+        branchOptions = new UIElement(); branchOptions.Width.Set(0,1); branchOptions.Height.Set(143,0); branchOptions.Top.Set(80,0);
         checkpointButton = Button(branchOptions, "选择检查点", () => checkpointIndex = (checkpointIndex + 1) % checkpoints.Length);
         checkpointButton.Width.Set(0,1);
         branchSteps = Input(branchOptions,"分支新增步数"); branchSteps.Top.Set(36,0); branchSteps.Width.Set(190,0);
         branchRewardButton = Button(branchOptions, "", () => branchReward = branchReward == "boss-v1" ? "boss-v2" : "boss-v1");
         branchRewardButton.Top.Set(36,0); branchRewardButton.Left.Set(200,0); branchRewardButton.Width.Set(-200,1);
         branchBudget = Label(branchOptions,new UIText("",.75f)); branchBudget.Top.Set(74,0);
+        branchTimeButton = Button(branchOptions, "", () => branchTime = branchTime == "day" ? "night" : "day", SettingsReason);
+        branchWeatherButton = Button(branchOptions, "", () => branchWeather = branchWeather == "clear" ? "rain" : "clear", SettingsReason);
+        checkpointButton.DisabledReason = branchRewardButton.DisabledReason = SettingsReason;
         confirmNameButton = Button(renameTab, "确认", ConfirmName, () => BusyReason() ?? (intents.Pending != null ? "请求已排队" : null));
         cancelNameButton = Button(renameTab, "取消并返回", CancelName, () => pending != null && pendingCommand is "rename" or "branch" ? "请求已发送，请等待结果" : null);
         messageText = Label(panel, new UIText("", .72f));
@@ -193,7 +200,7 @@ public sealed partial class TrainingPanelSystem
     }
     private void LayoutNew() {
         // 小窗口时整体压缩纵向间距和按钮高度，但不缩小字体。
-        float k = contentH >= 310 ? 1f : Math.Max(.62f, contentH / 310f);
+        float k = contentH >= 346 ? 1f : Math.Max(.62f, contentH / 346f);
         float Y(float value) => value * k;
         float buttonH = Math.Max(22, 30 * k);
         newTitle.Left.Set(0, 0); newTitle.Top.Set(0, 0);
@@ -209,8 +216,10 @@ public sealed partial class TrainingPanelSystem
             control.Width.Set(buttonW,0); control.Height.Set(buttonH,0);
         }
         roundButton.Left.Set(0, 0); roundButton.Top.Set(Y(202), 0); roundButton.Width.Set(Math.Min(320, contentW), 0); roundButton.Height.Set(buttonH, 0);
-        createButton.Left.Set(0, 0); createButton.Top.Set(Y(240), 0); createButton.Width.Set(Math.Min(240, contentW), 0); createButton.Height.Set(buttonH, 0);
-        newHint.Left.Set(0, 0); newHint.Top.Set(Math.Min(Y(282), Math.Max(Y(240) + buttonH + 4, contentH - 20)), 0);
+        timeButton.Left.Set(0,0); timeButton.Top.Set(Y(240),0); timeButton.Width.Set((contentW-6)/2,0); timeButton.Height.Set(buttonH,0);
+        weatherButton.Left.Set((contentW+6)/2,0); weatherButton.Top.Set(Y(240),0); weatherButton.Width.Set((contentW-6)/2,0); weatherButton.Height.Set(buttonH,0);
+        createButton.Left.Set(0, 0); createButton.Top.Set(Y(276), 0); createButton.Width.Set(Math.Min(240, contentW), 0); createButton.Height.Set(buttonH, 0);
+        newHint.Left.Set(0, 0); newHint.Top.Set(Math.Min(Y(318), Math.Max(Y(276) + buttonH + 4, contentH - 20)), 0);
     }
     private void LayoutArchive() {
         float inputW = Math.Clamp(contentW * .30f, 150, 280);
@@ -295,6 +304,8 @@ public sealed partial class TrainingPanelSystem
         detailBack.Left.Set(Math.Max(0, contentW - 130), 0); detailBack.Top.Set(y, 0); detailBack.Width.Set(126, 0);
     }
     private void LayoutRename() {
+        branchTimeButton.Top.Set(104,0); branchTimeButton.Width.Set((contentW-6)/2,0);
+        branchWeatherButton.Top.Set(104,0); branchWeatherButton.Left.Set((contentW+6)/2,0); branchWeatherButton.Width.Set((contentW-6)/2,0);
         float stepsWidth = Math.Min(190, contentW * .4f);
         branchSteps.Width.Set(stepsWidth, 0);
         branchRewardButton.Left.Set(stepsWidth + 6, 0);
@@ -302,10 +313,14 @@ public sealed partial class TrainingPanelSystem
         renameInput.Left.Set(0, 0); renameInput.Top.Set(40, 0);
         renameInput.Width.Set(Math.Clamp(contentW * .8f, 200, 760), 0);
         float nameButtonW = Math.Min(200, Math.Max(70, (contentW - 6) / 2));
-        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand == "branch" ? 191 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
-        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand == "branch" ? 191 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
+        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand == "branch" ? 227 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
+        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand == "branch" ? 227 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
     }
     private void UpdateChrome() {
+        timeButton.SetText(timeOfDay == "day" ? "时间：白天（正午）" : "时间：夜晚（午夜）");
+        weatherButton.SetText(weather == "clear" ? "天气：晴天" : "天气：雨天");
+        branchTimeButton.SetText(branchTime == "day" ? "时间：白天（正午）" : "时间：夜晚（午夜）");
+        branchWeatherButton.SetText(branchWeather == "clear" ? "天气：晴天" : "天气：雨天");
         title.SetText(Fit("Terraria RL · 训练实验管理", Math.Max(120, layoutInnerW - 104), .9f));
         newTitle.SetText(Fit("新建训练 · 名称", contentW, .85f));
         bossLabel.SetText(Fit("Boss：史莱姆王   |   克苏鲁之眼 / 世界吞噬者：未适配", contentW, .8f));
@@ -453,6 +468,9 @@ public sealed partial class TrainingPanelSystem
             checkpoints=choices.EnumerateArray().Where(c=>TrainingPanelLogic.Text(c,"error")=="" && TrainingPanelLogic.Number(c,"steps").HasValue).ToArray();
             if(checkpoints.Length==0) { Notice("没有可用的检查点");return; }
             checkpointIndex=0;branchSteps.SetValue(stepInput.Value);renameTab.Append(branchOptions);
+            var sourceConfig = TrainingPanelLogic.Child(row,"config");
+            branchTime = TrainingPanelLogic.Text(sourceConfig,"time_of_day") == "night" ? "night" : "day";
+            branchWeather = TrainingPanelLogic.Text(sourceConfig,"weather") == "rain" ? "rain" : "clear";
             branchReward = TrainingPanelLogic.Text(TrainingPanelLogic.Child(row,"config"),"reward_version");
         }
         LayoutRename();renameTab.Recalculate();
@@ -518,8 +536,10 @@ public sealed class ArchiveRow : UIElement
         DrawStar(batch, d, starHover);
         foreach (var column in Columns) {
             string text = Cell(column.Key) ?? "";
-            string fitted = TrainingPanelLogic.Fit(text, column.Width - 4, .68f, s => FontAssets.MouseText.Value.MeasureString(s).X);
-            Utils.DrawBorderString(batch, fitted, new Vector2(d.X + column.X, d.Y + 4), ColumnColor(column.Key, text), .68f);
+            float inset = column.Key == "name" ? 28 : 0;
+            if (column.Key == "name") BossArchiveIcon.Draw(batch, Row, new Vector2(d.X + column.X, d.Y + 2));
+            string fitted = TrainingPanelLogic.Fit(text, column.Width - 4 - inset, .68f, s => FontAssets.MouseText.Value.MeasureString(s).X);
+            Utils.DrawBorderString(batch, fitted, new Vector2(d.X + column.X + inset, d.Y + 4), ColumnColor(column.Key, text), .68f);
         }
         if (IsMouseHovering) {
             tooltipRow = this;
