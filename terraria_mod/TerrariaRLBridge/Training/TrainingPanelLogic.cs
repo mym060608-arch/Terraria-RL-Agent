@@ -8,6 +8,11 @@ namespace TerrariaRLBridge.Training;
 // 与 UI 共用的状态判断和列表查询；不依赖游戏、不读取模型。
 public static class TrainingPanelLogic
 {
+    public const int ServiceVersion = 5;
+    public static string ServiceBlock(int version, string updateState) => version < ServiceVersion
+        ? "训练服务版本过旧：请更新本地仓库并运行 training/install-service.cmd"
+        : version > ServiceVersion ? "Mod 版本过旧：请更新并重新构建加载 Mod"
+        : updateState is not ("" or "current") ? "服务等待更新或需检查，请查看训练状态页" : null;
     public const int MaxAdditionalSteps = 10_000_000;
     public static bool TrySteps(string text, out int steps) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out steps) && steps is >= 1 and <= MaxAdditionalSteps;
@@ -156,5 +161,35 @@ public sealed class TrainingTextBuffer
         if (value.Length>limit) value=value[..limit];
         if(value.Length>0 && char.IsHighSurrogate(value[^1])) value=value[..^1];
         Text=value+suffix; Cursor=value.Length;
+    }
+}
+
+// 恢复查询最多每分钟一次、连续三次；稳定在线一分钟后重新允许恢复。
+public sealed class ServiceRecoveryGate
+{
+    private DateTime next, onlineSince;
+    private int attempts;
+    public bool TryBegin(DateTime now, bool visible, bool offline, bool inFlight) {
+        if (!offline) {
+            if (onlineSince == default) onlineSince = now;
+            if (now - onlineSince >= TimeSpan.FromMinutes(1)) attempts = 0;
+            return false;
+        }
+        onlineSince = default;
+        if (!visible || inFlight || attempts >= 3 || now < next) return false;
+        attempts++; next = now.AddMinutes(1); return true;
+    }
+}
+
+// UI 刷新和单次连接拒绝不结束启动等待；只有连通或完整期限到达才结束。
+public sealed class ServiceStartupWait
+{
+    private DateTime until;
+    public void Begin(DateTime now) => until = now.AddSeconds(60);
+    public bool Waiting(DateTime now) => until != default && now < until;
+    public void Connected() => until = default;
+    public bool Expire(DateTime now) {
+        if (until == default || now < until) return false;
+        until = default; return true;
     }
 }

@@ -11,6 +11,8 @@ import threading
 import time
 from datetime import datetime
 
+from training.service_lifecycle import LocalUpdate, PROTOCOL_VERSION, UPDATE_EXIT_CODE, BUSY
+
 from training.archives import Archives, config, now, environment
 from rl_agent.boss_reward import reward_parameters
 
@@ -50,6 +52,8 @@ def snapshot(run, model_steps):
 
 class TrainingService:
     def __init__(self, root=ROOT):
+        self.updates = LocalUpdate(ROOT, time.monotonic)
+        self.exit_code = 0
         self.root = Path(root)
         self.archives = Archives(root)
         self.active_archive = None
@@ -71,6 +75,20 @@ class TrainingService:
                 logging.warning('control_channel_timeout age=%.3f limit=%s', age, limit)
                 self.cancel.set()
 
+    def check_update(self, force=False):
+        with self.lock:
+            if self.shutdown_requested.is_set():
+                return
+            alive = self.worker is not None and self.worker.is_alive()
+            if self.updates.check(self.status, alive, force=force) and self.updates.check(self.status, alive, force=True):
+                logging.info('Safe local update restart build=%s', self.updates.disk)
+                self.exit_code = UPDATE_EXIT_CODE
+                self.shutdown_requested.set()
+
+    def response(self, **extra):
+        return dict(self.status, **self.updates.metadata(), service_root=str(self.root.resolve()),
+                    pid=os.getpid(), **extra)
+
     def latest(self):
         files = list((self.root / "runs").glob("boss-*/last.zip"))
         return max(files, key=lambda p: p.stat().st_mtime_ns) if files else None
@@ -83,14 +101,16 @@ class TrainingService:
                 raise ValueError("service_shutting_down")
             busy = self.worker is not None and self.worker.is_alive()
             if command == "shutdown":
-                if busy:
+                if busy or self.status["state"] in BUSY:
                     raise ValueError("stop_and_save_before_shutdown")
+                if "save_failed" in self.status.get("error", ""):
+                    raise ValueError("save_failed_shutdown_blocked")
                 self.shutdown_requested.set()
-                return dict(self.status, shutdown=True)
+                return self.response(shutdown=True)
             if command in ("archives", "rename", "favorite") and busy:
                 raise ValueError("archive_management_wait_for_training_stop")
             if command == "archives":
-                return dict(self.status, archives=self.archives.listing())
+                return self.response(archives=self.archives.listing())
             if command in ("rename", "favorite"):
                 archive = self.archives.read(self.archives.path(data.get("archive_id")))
                 if command == "rename":
@@ -98,8 +118,15 @@ class TrainingService:
                 else:
                     archive["favorite"] = not archive.get("favorite", False)
                 self.archives.write(archive)
-                return dict(self.status, archives=self.archives.listing())
+                return self.response(archives=self.archives.listing())
             if command in ("new", "resume", "branch"):
+                if data.get('client_version', PROTOCOL_VERSION) != PROTOCOL_VERSION:
+                    raise ValueError('incompatible_service_protocol_update_mod_and_repository')
+                self.check_update(force=True)
+                if self.updates.state != 'current' or self.shutdown_requested.is_set():
+                    raise ValueError(self.updates.reason or 'service_update_pending')
+                if 'save_failed' in self.status.get('error', ''):
+                    raise ValueError('save_failed_resolve_before_training')
                 if busy:
                     raise ValueError("training_already_active")
                 steps = data.get("steps", 10000)
@@ -171,7 +198,7 @@ class TrainingService:
                     self.cancel.set()
             elif command != "status":
                 raise ValueError("unknown_command")
-            return dict(self.status, service_version=4, service_root=str(self.root.resolve()), pid=os.getpid())
+            return self.response()
 
     def train(self, steps, seconds, checkpoint):
         env = model = episodes = None
@@ -239,9 +266,9 @@ class TrainingService:
                     self.status["error"] += f" save_failed: {exc}"
             with self.lock:
                 self.status["state"] = "error" if self.status["error"] else self.stop_kind if self.cancel.is_set() else "completed"
-                archive = self.archives.read(run)
-                archive.update(state=self.status["state"], last_trained=now(), error=self.status["error"])
                 try:
+                    archive = self.archives.read(run)
+                    archive.update(state=self.status["state"], last_trained=now(), error=self.status["error"])
                     self.archives.write(archive)
                 except Exception as exc:
                     self.status.update(state="error", error=self.status["error"] + f" metadata_save_failed: {exc}")
@@ -261,6 +288,9 @@ def serve(service, port=7779, shutdown=None):
         listener.settimeout(.5)
         while not service.shutdown_requested.is_set() and (shutdown is None or not shutdown.is_set()):
             service.check_lease()
+            service.check_update()
+            if service.shutdown_requested.is_set():
+                break
             try:
                 conn, _ = listener.accept()
             except socket.timeout:
@@ -293,11 +323,13 @@ def main():
     with (ROOT / "logs/training-service-console.log").open("a", encoding="utf-8", buffering=1) as output:
         sys.stdout = sys.stderr = output
         try:
-            serve(TrainingService())
+            service = TrainingService()
+            serve(service)
+            return service.exit_code
         except Exception:
             logging.exception("Service stopped (port occupied or startup error)")
             raise
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -174,5 +174,18 @@ environmentQueue.Enqueue(new PanelIntent("branch", "source", TimeOfDay: "night",
 var environmentIntent = environmentQueue.Take();
 Check(environmentIntent.TimeOfDay == "night" && environmentIntent.Weather == "rain", "queued branch captures independent environment choices");
 Check(new PanelIntent("resume", "old").TimeOfDay == null && new PanelIntent("resume", "old").Weather == null, "resume leaves environment to archive");
+Check(TrainingPanelLogic.ServiceBlock(4,"current").Contains("仓库"), "old service explains repository upgrade");
+Check(TrainingPanelLogic.ServiceBlock(6,"current").Contains("Mod"), "new service explains mod upgrade");
+Check(TrainingPanelLogic.ServiceBlock(5,"current") == null, "matching service allows training");
+Check(TrainingPanelLogic.ServiceBlock(5,"save_failed") != null, "update failure blocks new training");
+var gate = new ServiceRecoveryGate(); var now = DateTime.UtcNow;
+Check(!gate.TryBegin(now,false,true,false), "hidden panel does not recover service");
+Check(gate.TryBegin(now,true,true,false), "visible offline panel recovers once");
+Check(!gate.TryBegin(now.AddSeconds(59),true,true,false), "recovery throttled for sixty seconds");
+Check(!gate.TryBegin(now.AddMinutes(1),true,true,true), "no concurrent recovery helper");
+Check(gate.TryBegin(now.AddMinutes(1),true,true,false) && gate.TryBegin(now.AddMinutes(2),true,true,false), "bounded retries allowed");
+Check(!gate.TryBegin(now.AddMinutes(3),true,true,false), "three failures stop automatic attempts");
+gate.TryBegin(now.AddMinutes(4),true,false,false); gate.TryBegin(now.AddMinutes(5),true,false,false);
+Check(gate.TryBegin(now.AddMinutes(6),true,true,false), "stable service restores recovery budget");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

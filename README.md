@@ -27,7 +27,7 @@ Terraria-RL-Agent 将 Terraria 单人游戏接入强化学习训练闭环：C# t
 | 训练场 | 特殊种子 `rltraining-arena-v1` 平坦训练世界、史莱姆王竞技场、每轮装备 / 生命 / 魔力 / 弹药重置 |
 | 游戏内 UI | P 面板、新建 / 档案 / 状态页、中文 IME 候选、自适应窗口、筛选 / 排序 / 分页 |
 | 实验档案 | 毫秒时间戳 ID、中文安全目录、原子 JSON、同名隔离、重命名 / 收藏、CSV 回合统计 |
-| 训练服务 | Windows 登录自启（`pythonw -m training.service`）、端口独占、冷启动待命不加载 PyTorch、安全停止 / 重启 / 卸载 |
+| 训练服务 | 一键初始化、Windows 登录自启、内容版本检测与安全更新、离线恢复、端口独占、冷待命及安全管理 |
 | 离线工具 | `training.preflight` 离线检查、`evaluation.report` 移动实验汇总、JSONL / TensorBoard 记录 |
 
 ## 技术栈
@@ -92,20 +92,22 @@ git clone https://github.com/mym060608-arch/Terraria-RL-Agent.git
 cd Terraria-RL-Agent
 ```
 
-### 2. 初始化 Python 环境
+### 2. 首次安装（一键入口）
 
-先安装 CPU 版 PyTorch，再安装其余依赖，避免拉取体积很大的默认包：
+先安装 Python 3.13（包含 `py` launcher），然后双击仓库内 **`training/install-service.cmd`**。也可在 PowerShell 运行：
 
 ```powershell
-py -3.13 -m venv .venv-train
-.venv-train\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.10.0+cpu"
-.venv-train\Scripts\python.exe -m pip install -r training\requirements.txt
-.venv-train\Scripts\python.exe -m training.preflight
+.\training\setup-service.ps1
 ```
 
-- `training\requirements.txt` 声明 SB3、TensorBoard 与 `rl_agent` 的观测依赖，**不含 torch**；torch 需要按本机 Python 版本单独安装。
-- 若 `torch==2.10.0+cpu` 不可用，安装与该 Python 版本匹配的 CPU 版 torch 即可，其余依赖不变。
-- `training.preflight` 默认使用 `training/configs/ppo-offline.json` 做离线检查，不连接游戏；退出码为 0 表示检查通过。
+输入 `YES` 后，脚本检查/创建仓库内 `.venv-train`，缺少 PyTorch 时从官方 CPU 源安装项目已有版本 `torch==2.10.0+cpu`，从 PyPI 安装 requirements，并检查依赖导入。最后注册/升级当前用户登录任务并启动服务；默认不需要管理员权限，不安装全局依赖或修改 PATH。若没有授权，脚本不安装、不注册。
+
+- 已有环境会复用，不覆盖虚拟环境；使用 `-SkipDependencies` 可只检查已安装依赖并更新任务设置。
+- `-EnableAutoStart` 表示显式授权，适合用户主动执行的无人值守安装；`-WhatIf` 仅预览。
+- 安装时若发现训练或保存仍在进行、保存失败、端口归属不明或服务无响应，会停止安装；先在游戏完成停止保存后重试，不会强杀。
+- 下载仅用于官方 PyPI/PyTorch 包；脚本不会执行 Git Pull、下载仓库代码或修改模型档案。网络/依赖错误会保留现有文件并输出原因。
+- Python 缺失、目录无写权限或系统策略禁止创建任务时会明确失败，不自动提权。
+- 可用 `.venv-train\Scripts\python.exe -m training.preflight` 做离线环境检查。
 
 ### 3. 加载 C# 模组
 
@@ -129,38 +131,39 @@ dotnet build terraria_mod\TerrariaRLBridge\TerrariaRLBridge.csproj -c Release `
 
 若本机尚未执行过一次还原，去掉 `--no-restore`。
 
-### 4. 配置训练服务
+### 4. 日常使用、自动恢复与版本更新
 
-训练服务是仓库里的常驻 Python 进程（`pythonw -m training.service`），登录 Windows 后自动在后台待命；训练仍由游戏内 P 面板发起，服务**不会**自动恢复历史训练。
+训练服务仍由当前用户登录任务 `TerrariaRLBridge-TrainingService` 运行（`pythonw -m training.service`），冷启动待命不加载训练栈，也不自动恢复历史训练。完成首次初始化后，日常直接进入游戏打开 P 面板即可。
 
-确认上一节的 `.venv-train` 已安装 torch 与训练依赖后，注册当前用户登录任务：
+- 服务异常退出后，登录任务按一分钟间隔最多重试三次。面板打开且离线时，只尝试启动已注册、属于当前用户且路径匹配的任务；不重复启动运行中的任务、不替用户安装环境。面板恢复每分钟最多一次，连续三次后停止，稳定在线一分钟后重置预算。
+- 独占绑定 `127.0.0.1:7779` 防止第二实例取得端口；失败实例直接退出。面板显示协议版本、代码哈希短码、等待更新或不兼容原因。
+- 运行中的服务每 30 秒检查 `training/`、`rl_agent/` 运行代码的内容哈希（排除测试），不依赖时间戳。代码改变后至少确认稳定 30 秒；空闲至少 10 秒且保存成功才以更新退出码 75 结束，由登录任务延时恢复，通常约 1–2 分钟。
+- 训练、等待游戏和保存期间绝不因更新而停止。更新待处理时禁止发起新训练，已在运行的任务继续；用户可自行保存并结束。保存失败时不自动重启，保留错误状态与日志供检查，最近有效检查点不会被覆盖。
+- 依赖清单变化或本地代码不完整/有语法错误时不会盲目重启。面板会提示先完成本地仓库更新，或停止保存后再次运行一键安装入口。
+- 协议不兼容时禁止新训练：服务过旧请更新本地仓库，Mod 过旧请构建/重载对应 Mod。暂停、结束和急停仍可使用。
 
-```powershell
-.\training\setup-service.ps1 -EnableAutoStart -SkipDependencies
-```
+**从旧版升级一次**：旧进程尚无自动更新逻辑。先在游戏完成停止保存，再运行 `training/install-service.cmd`；已有依赖齐全时可执行 `setup-service.ps1 -EnableAutoStart -SkipDependencies`。脚本安全退出旧服务并为现有任务添加延时恢复设置，无需打开任务计划程序。以后普通 Python 代码更新可自动加载；依赖变更仍需运行安装入口。仓库代码更新由用户自行执行，Mod 代码变更仍需在 tModLoader 构建 + 重载。
 
-- 脚本复用 `.venv-train`，不会修改全局 Python 或系统 PATH；`-SkipDependencies` 表示不重复安装依赖。
-- 若不使用 `-SkipDependencies`，脚本会执行 `pip install -r training\requirements.txt`；该文件仍不含 torch，所以 CPU torch 必须先装好。
-- 任务名 `TerrariaRLBridge-TrainingService`，注册为当前用户登录触发、`IgnoreNew`、无执行时限；服务独占 `127.0.0.1:7779`。
-
-日常管理：
+可选管理命令：
 
 ```powershell
 .\training\manage-service.ps1 Status
+.\training\manage-service.ps1 Ensure   # 仅恢复已有任务，不停止运行中的训练
 .\training\manage-service.ps1 Start
 .\training\manage-service.ps1 Stop
 .\training\manage-service.ps1 Restart
-.\training\remove-service.ps1      # 交互输入 REMOVE，卸载登录任务
+.\training\remove-service.ps1          # 输入 REMOVE，安全停止保存并卸载
 ```
 
-- Stop / Restart / 卸载会先请求训练安全停止并保存；保存失败或超时不强杀进程。
-- 服务待命时不导入 PyTorch / SB3 / Gymnasium；日志在 `logs/training-service.log` 与 `logs/training-service-console.log`。
-- 登录任务属于当前 Windows 用户配置，不写入 Git。
-- **更新代码后**：先在游戏内停止并确认保存，再执行 `manage-service.ps1 Restart`。若当前服务版本过旧、不支持安全退出协议，先在“任务计划程序”结束并运行一次该任务，再使用管理脚本。模组改动需在 tModLoader 中重新构建 + 重载。
+显式 Stop / Restart / 卸载会先请求停止并等待保存；保存失败或超时不强杀。Stop 保留初始化和登录自启配置，之后打开游戏面板仍可恢复服务；要取消自动恢复请使用卸载入口，环境和档案保留。
+
+面板恢复时会把任务账户（短名、完整名或 SID）解析为 SID 后核对当前用户。任务查询最多等待 60 秒，启动请求成功后另给服务 60 秒就绪时间；期间单次 TCP 连接拒绝或超时会继续重试，不取消恢复。游戏 `client.log` 中的 `[TrainingService]` 记录恢复开始、任务用户/SID、启动调用、辅助进程退出码及输出、TCP 请求阶段与重连结果。
+
+日志位于 `logs/training-service.log` 与 `logs/training-service-console.log`。若服务进程仍在运行却无响应，面板不会强杀；检查日志后人工处理。任务恢复设置参考 [Microsoft ScheduledTasks 文档](https://learn.microsoft.com/powershell/module/scheduledtasks/new-scheduledtasksettingsset)。
 
 ### 5. 进入游戏开始训练
 
-前置条件：已编译并加载模组、训练服务处于 Running、单人模式。
+前置条件：已编译并加载模组、已完成服务初始化、单人模式；面板显示服务就绪后开始训练。
 
 1. **新建专用训练世界**：tModLoader 标准“新建世界”界面，种子填 `rltraining-arena-v1`（世界名任意，小 / 中 / 大都可）。生成横贯地图的平坦灰砖地面，不需要自己搭平台。
 2. **使用指定角色**：软核角色，名称必须是 `RLTraining`。训练会替换该角色的随身装备、弹药与生命 / 魔力属性，请勿用于正式存档。

@@ -42,6 +42,11 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private UIElement content;
     private Task<JsonElement> pending;
     private DateTime nextPoll;
+    private Task<ServiceRecoveryResult> recovery;
+    private readonly ServiceStartupWait startupWait = new();
+    private readonly ServiceRecoveryGate recoveryGate = new();
+    private string serviceInfo = "服务尚未连接", serviceBlock;
+
     private string status = "unknown", message = "等待连接本地 Python 服务";
     private int seconds = 30;
     private bool rewardV2Available, environmentAvailable;
@@ -99,7 +104,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
 
     private string StartReason(string command, string id, bool current=false) =>
         intents.Pending!=null || queuedStop!=null ? "操作已排队，请稍候" :
-        TrainingPanelLogic.StartReason(status,owned,pending!=null ? pendingCommand : null,command,id,archives,current);
+        serviceBlock ?? TrainingPanelLogic.StartReason(status,owned,pending!=null ? pendingCommand : null,command,id,archives,current);
     private void QueueStart(string command, string id=null, bool current=false, string name=null) {
         string reason=StartReason(command,id,current);
         if(reason!=null) { Notice(reason); return; }
@@ -166,21 +171,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null)
     {
         pendingCommand = command;
-        pending = Request(new { command, steps, seconds, checkpoint, reason, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
-    }
-    private static async Task<JsonElement> Request(object payload)
-    {
-        string requestCommand = JsonSerializer.SerializeToElement(payload).GetProperty("command").GetString();
-        using var deadline = new CancellationTokenSource(requestCommand is "archives" or "resume" or "branch" ? 30000 : 2000);
-        using var client = new TcpClient();
-        await client.ConnectAsync("127.0.0.1", 7779, deadline.Token);
-        using var stream = client.GetStream();
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n");
-        await stream.WriteAsync(bytes, deadline.Token);
-        using var reader = new StreamReader(stream);
-        string line = await reader.ReadLineAsync(deadline.Token);
-        using var doc = JsonDocument.Parse(line ?? throw new IOException("service_closed"));
-        return doc.RootElement.Clone();
+        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
     public override void PostUpdateInput()
     {
@@ -201,12 +192,27 @@ public sealed partial class TrainingPanelSystem : ModSystem
         }
         lastInput = Stopwatch.GetTimestamp();
         TrainingTextInput.BlockGameInput();
-        if (key.JustPressed && !Main.gameMenu && TrainingTextInput.Active==null) visible = !visible;
+        if (key.JustPressed && !Main.gameMenu && TrainingTextInput.Active==null) { visible = !visible; if (visible) nextPoll = DateTime.MinValue; }
         if (TerrariaRLBridge.StopAutoMove?.JustPressed == true && owned) Halt("stop", "emergency_stop");
         if (pending?.IsCompleted == true) {
             try {
                 var data = pending.GetAwaiter().GetResult();
-                if(data.TryGetProperty("service_version", out var serviceVersion)) { rewardV2Available = serviceVersion.GetInt32() >= 3; environmentAvailable = serviceVersion.GetInt32() >= 4; }
+                if (status == "offline") {
+                    startupWait.Connected(); refreshArchives = true;
+                    Notice("训练服务已连接");
+                    Mod.Logger.Info("[TrainingService] reconnected command=" + pendingCommand);
+                }
+                if(data.TryGetProperty("service_version", out var serviceVersion)) {
+                    int version = serviceVersion.GetInt32();
+                    rewardV2Available = version >= 3; environmentAvailable = version >= 4;
+                    string updateState = TrainingPanelLogic.Text(data,"update_state");
+                    serviceBlock = TrainingPanelLogic.ServiceBlock(version,updateState);
+                    string build = TrainingPanelLogic.Text(data,"service_build");
+                    serviceInfo = $"服务 v{version} · {(build.Length > 8 ? build[..8] : build)}";
+                    string updateReason = TrainingPanelLogic.Text(data,"update_reason");
+                    if (!string.IsNullOrEmpty(updateReason)) serviceInfo += " · " + updateReason;
+                    else if (serviceBlock != null) serviceInfo += " · " + serviceBlock;
+                }
                 if (data.TryGetProperty("archives", out var list)) {
                     archives.Clear(); archives.AddRange(list.EnumerateArray().Select(a => a.Clone()));
                     listDirty=true;
@@ -239,7 +245,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     Restore();
                 }
                 if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n服务已连接 · {TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n{Fit(serviceInfo, contentW, .85f)}\n{TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();
@@ -255,23 +261,58 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     }
                 }
             } catch (Exception ex) {
-                status = "offline"; rewardV2Available = environmentAvailable = false; Notice("服务不可用：" + ex.Message); intents.Clear();
+                status = "offline"; rewardV2Available = environmentAvailable = false;
+                bool starting = recovery != null || startupWait.Waiting(DateTime.UtcNow);
+                Notice(starting ? "正在等待服务启动，稍后自动重连" : "服务未连接：" + ex.Message);
+                intents.Clear();
                 if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
-                statusText.SetText("Python 服务未连接");
-                Mod.Logger.Warn("[TrainingControl] control_channel_disconnected " + ex);
+                serviceBlock = "服务未连接，请查看训练状态页";
+                statusText.SetText("Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f));
+                Mod.Logger.Warn($"[TrainingService] request_failed command={pendingCommand} starting={starting} " + ex);
                 if (owned) {
                     ModContent.GetInstance<BossArenaSystem>().Stop("service_unavailable");
                     Restore();
                 }
             }
-            pending = null; nextPoll = DateTime.UtcNow.AddMilliseconds(500);
+            pending = null; nextPoll = DateTime.UtcNow.AddMilliseconds(owned || TrainingPanelLogic.Busy(status) ? 500 : visible ? 5000 : 30000);
+        }
+        if (recovery?.IsCompleted == true) {
+            try {
+                var result = recovery.GetAwaiter().GetResult();
+                Mod.Logger.Info("[TrainingService] recovery_result " + result.Details);
+                if (status == "offline") {
+                    serviceInfo = result.Message;
+                    if (result.WaitingForService) startupWait.Begin(DateTime.UtcNow);
+                    else startupWait.Connected();
+                    Notice(serviceInfo);
+                }
+            } catch (Exception ex) {
+                Mod.Logger.Error("[TrainingService] recovery_failed " + ex);
+                if (status == "offline") { serviceInfo = "服务恢复失败：" + ex.Message; Notice(serviceInfo); }
+            }
+            recovery = null;
+            if (status == "offline") {
+                statusText.SetText("Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f));
+                nextPoll = DateTime.MinValue; // 任务启动返回后立即重试，而不是等待旧轮询期限。
+            }
+        }
+        if (startupWait.Expire(DateTime.UtcNow)) {
+            serviceInfo = "服务在 60 秒内未就绪，请查看 client.log 和训练服务日志";
+            Notice(serviceInfo); Mod.Logger.Warn("[TrainingService] startup_wait_expired");
+        }
+        if (!Main.gameMenu && recoveryGate.TryBegin(DateTime.UtcNow, visible, status == "offline",
+                recovery != null || startupWait.Waiting(DateTime.UtcNow))) {
+            serviceInfo = "正在检查并启动已注册的训练服务";
+            Notice(serviceInfo);
+            Mod.Logger.Info("[TrainingService] recovery_begin");
+            recovery = TrainingServiceRecovery.Ensure();
         }
         if (owned && authorized && queuedStop == null && pendingCommand is not ("stop" or "pause") && !ModContent.GetInstance<BossArenaSystem>().Active)
             Halt("stop", "arena_" + ModContent.GetInstance<BossArenaSystem>().Episode.Result);
         if (pending == null && queuedStop != null) { Send(queuedStop, queuedReason); queuedStop = queuedReason = null; }
         else if (!Main.gameMenu && pending == null && intents.Pending != null) ExecuteIntent(intents.Take());
         else if (!Main.gameMenu && pending == null && DateTime.UtcNow >= nextPoll) {
-            if (refreshArchives && !owned && !TrainingPanelLogic.Busy(status)) { refreshArchives = false; Send("archives"); }
+            if (status != "offline" && refreshArchives && !owned && !TrainingPanelLogic.Busy(status)) { refreshArchives = false; Send("archives"); }
             else Send("status");
         }
     }
