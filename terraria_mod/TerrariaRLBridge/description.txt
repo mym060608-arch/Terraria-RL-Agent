@@ -8,9 +8,13 @@ Terraria RL Bridge — 让 AI 在 Terraria 中学习战斗。
 
 支持授权后台训练、暂停保存、保存并结束与急停，本地保存模型检查点和训练日志。
 
-使用要求：订阅 Mod 后仍需从项目仓库安装配套 Python 工具及依赖。使用专用软核角色 RLTraining 和种子 rltraining-arena-v1 的单人训练世界；训练会替换角色装备与基础属性。关闭自动暂停，默认 P 打开面板、NumPad3 急停（可修改按键）。更新后请重启新版 Python 服务。
+使用要求：订阅 Mod 后仍需获取配套本地仓库。Windows 用户先安装 Python 3.13（含 py launcher），再双击 training/install-service.cmd，明确授权后检查环境、安装本地依赖并注册当前用户登录自启任务，通常无需管理员权限。使用专用软核角色 RLTraining 和种子 rltraining-arena-v1 的单人训练世界；训练会替换角色装备与基础属性。关闭自动暂停，默认 P 打开面板、NumPad3 急停（可修改按键）。已初始化的服务离线时，面板可自动请求恢复，并显示版本不兼容原因；恢复有等待时间与重试次数限制。
+
+本地 Python 代码更新后，在训练结束且保存成功时安全重启；保存失败、依赖变化或代码异常时提示处理。旧版升级请先停止保存，再运行一次安装入口；依赖更新需重新运行安装入口，Mod 更新需加载对应版本。不自动 Git Pull、下载仓库代码或覆盖现有模型档案，也不自动开始训练。
+
+0.2.2 修复服务恢复的账户短名校验和快捷键初始化时序，保留默认 P 与已有自定义快捷键。
 
 当前未适配其他 Boss。项目持续开发中。
 源码与说明：https://github.com/mym060608-arch/Terraria-RL-Agent
 
-English: Local Python PPO bridge for King Slime, with automatic episode resets, archive management, checkpoint branches/resume, V1/V2 rewards and vanilla Boss map icons. Choose day/night and clear/rain independently; settings persist in archives and across resets. Ending training restores prior time/rain and vanilla progression. Includes background training, save/stop and emergency stop. Requires the companion Python toolkit, a dedicated softcore RLTraining character and a single-player rltraining-arena-v1 world. Training replaces character equipment/stats. P opens the panel; NumPad3 stops control. Restart the updated Python service after upgrading. Other bosses are not yet supported.
+English: Local Python PPO bridge for King Slime, with automatic episode resets, archive management, checkpoint branches/resume, V1/V2 rewards and vanilla Boss map icons. Choose day/night and clear/rain independently; settings persist in archives and across resets. Ending training restores prior time/rain and vanilla progression. Includes background training, save/stop and emergency stop. Requires the companion Python toolkit, a dedicated softcore RLTraining character and a single-player rltraining-arena-v1 world. Training replaces character equipment/stats. P opens the panel; NumPad3 stops control. Windows setup: install Python 3.13 and run training/install-service.cmd from the companion repository; explicit consent is required for local dependencies and the per-user login task. The panel supports bounded offline-service recovery and version diagnostics. Code updates restart safely after training and saving finish; save failures, dependency changes or invalid code require attention. Existing users must stop and save, then run the installer once to upgrade task settings. Repository updates remain manual, and training never starts automatically. Version 0.2.2 fixes task-account matching and hotkey initialization timing. Other bosses are not yet supported.

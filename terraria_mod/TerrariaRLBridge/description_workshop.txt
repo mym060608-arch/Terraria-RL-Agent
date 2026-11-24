@@ -13,12 +13,20 @@
 [*]结束训练后恢复进入训练前的时间和雨量状态，交还原版时间流逝与天气机制。
 [*]档案名称左侧显示史莱姆王原版小地图头部图标，未知 Boss 使用占位图标。
 [*]支持授权后的后台训练、暂停保存、保存并结束及紧急停止；本地保存模型检查点与训练日志。
+[*]Windows 一键初始化入口：检查本地 Python 环境、安装依赖，经明确授权后注册当前用户登录自启任务，通常无需管理员权限。
+[*]已初始化的服务离线时，打开面板可自动请求恢复；恢复有等待时间和重试次数限制，不强制结束运行中的服务。
+[*]检测本地 Python 代码更新，在训练结束且保存成功后安全重启；面板显示服务版本及不兼容原因。保存失败、依赖变化或代码异常时提示处理。
 [/list]
 
 [h2]安装与使用[/h2]
-订阅并启用本 Mod 后，请从项目仓库获取配套 Python 工具，按 README 配置虚拟环境和依赖并启动本地训练服务。Steam Workshop 仅安装游戏内 Mod，不包含完整 Python 环境。
+订阅并启用本 Mod 后，请从项目仓库获取配套 Python 工具。先安装 Python 3.13（含 py launcher），再双击仓库内 [b]training/install-service.cmd[/b]，按提示授权安装本地依赖及注册登录自启任务。Steam Workshop 仅安装游戏内 Mod，不包含完整 Python 环境；详细要求见项目 README。
 使用专用软核角色 [b]RLTraining[/b]，在种子 [b]rltraining-arena-v1[/b] 生成的单人训练世界中操作。训练会替换该角色的装备与基础属性，请使用专门的实验角色。
-默认按 [b]P[/b] 打开训练面板，关闭游戏自动暂停后创建或继续训练；[b]NumPad3[/b] 为紧急停止（可在按键设置中查看或调整）。更新本 Mod 后请同步更新并重启 Python 服务，以使用环境配置。
+默认按 [b]P[/b] 打开训练面板，关闭游戏自动暂停后创建或继续训练；[b]NumPad3[/b] 为紧急停止（可在按键设置中查看或调整）。日常打开面板等待服务就绪后开始训练；不会自动开始或恢复历史训练。
+
+从旧版升级时，请先停止训练并确认保存，再运行一次一键安装入口以升级登录任务配置。此后普通 Python 代码更新可在安全条件下自动加载；依赖变化仍需运行安装入口，Mod 更新仍需加载对应版本。不会自动 Git Pull、下载仓库代码或覆盖现有模型档案。
+
+[h2]0.2.2 更新[/h2]
+补充训练时间与天气选择、档案 Boss 图标、一键安装及服务自动恢复；修复恢复时账户短名校验和快捷键初始化时序问题，保留默认 P 与已有自定义快捷键。
 
 [h2]当前范围[/h2]
 当前仅适配史莱姆王训练；其他 Boss 尚未适配。项目仍在开发中，功能可能调整。
@@ -27,4 +35,4 @@
 [h2]English[/h2]
 A tModLoader bridge to a local Python PPO training toolkit, currently focused on King Slime. Includes automatic episode resets, archive search/favorites/renaming, checkpoint branches, resume, V1/V2 rewards, background training and emergency stop.
 Choose day/noon or night/midnight independently of clear or rainy weather. Settings persist across resets and archives, are inherited by branches, and are restored on resume. Ending training restores the prior time/rain state and vanilla progression. Archive rows display the vanilla King Slime map head icon.
-The companion Python toolkit is required and is not included in Workshop. Use a dedicated softcore character named RLTraining and a single-player world generated with seed rltraining-arena-v1. Training replaces this character's equipment and base stats. Press P for the panel and NumPad3 for emergency stop (configurable). Restart the updated Python service after upgrading.
+The companion Python toolkit is required and is not included in Workshop. Use a dedicated softcore character named RLTraining and a single-player world generated with seed rltraining-arena-v1. Training replaces this character's equipment and base stats. Press P for the panel and NumPad3 for emergency stop (configurable). On Windows, install Python 3.13 with the py launcher, then run training/install-service.cmd from the local repository. With explicit consent, it installs local dependencies and registers a per-user login task. The panel can recover an initialized offline service with bounded retries and reports version mismatches. Local Python code updates trigger a safe restart only after training and saving finish; dependency changes, invalid code and save failures require attention. Existing users should stop and save, then run the installer once to upgrade task settings. Repository updates remain manual; training never starts automatically. Version 0.2.2 also fixes task-account matching and hotkey initialization timing.
