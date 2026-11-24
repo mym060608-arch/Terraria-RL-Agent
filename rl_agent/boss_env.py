@@ -8,7 +8,7 @@ import logging
 import gymnasium as gym
 import numpy as np
 from .tcp_client import BridgeClient, ConnectionError as BridgeConnectionError
-from .boss_reward import boss_reward, reward_parameters
+from .boss_reward import boss_reward, reward_parameters, BossRewardV3
 
 
 class BossEnv(gym.Env):
@@ -138,6 +138,7 @@ class BossEnv(gym.Env):
                     self.round = arena["round"]
                     self.damage = 0
                     self.active = True
+                    self.reward_state = BossRewardV3(arena) if self.reward_version == "boss-v3" else None
                     return self._observation(arena), dict(arena)
             time.sleep(.02)
         raise TimeoutError("waiting for local authorization / arena reset")
@@ -200,12 +201,17 @@ class BossEnv(gym.Env):
             self.waiting = False
         terminal = arena["phase"] == "waiting"
         damage = arena["damage"]
-        reward = boss_reward(arena, self.damage, self.reward_version)
+        info = dict(arena)
+        if self.reward_state is not None:
+            reward, parts = self.reward_state.step(arena)
+            info.update(parts)
+        else:
+            reward = boss_reward(arena, self.damage, self.reward_version)
         self.damage = damage
         if terminal:
             self.active = False
         timeout = terminal and arena["result"] == "timeout"
-        return self._observation(arena), float(reward), terminal and not timeout, timeout, dict(arena)
+        return self._observation(arena), float(reward), terminal and not timeout, timeout, info
 
     def close(self):
         self.active = False

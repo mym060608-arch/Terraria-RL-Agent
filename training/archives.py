@@ -48,8 +48,9 @@ def environment(time_of_day="day", weather="clear"):
     return dict(time_of_day=time_of_day, weather=weather)
 
 
-def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v2",
-           time_of_day="day", weather="clear"):
+def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v3",
+           time_of_day="day", weather="clear", boss_initial_hp_percent=100):
+    health_percent(boss_initial_hp_percent)
     if boss != "king_slime":
         raise ValueError("boss_unavailable")
     if preset not in PRESETS:
@@ -59,9 +60,15 @@ def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-
                 ppo=dict(n_steps=128, batch_size=64, n_epochs=4, learning_rate=0.0003,
                          gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.0,
                          vf_coef=0.5, max_grad_norm=0.5))
-    cfg.update(environment(time_of_day, weather))
+    cfg.update(environment(time_of_day, weather), boss_initial_hp_percent=boss_initial_hp_percent)
     cfg.update(reward_version=reward_version, reward_params=reward_parameters(reward_version))
     return cfg
+
+
+def health_percent(value):
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ValueError("invalid_boss_initial_hp_percent")
+    return value
 
 
 def directory_label(name):
@@ -116,11 +123,13 @@ class Archives:
             data = json.loads(meta.read_text(encoding="utf-8"))
             self.identity(path)
             data["config"].setdefault("boss_id", "king_slime")
+            data["config"].setdefault("boss_initial_hp_percent", 100)
             data["config"].setdefault("time_of_day", "day")
             data["config"].setdefault("weather", "clear")
             return data
         old = json.loads((path / "config.json").read_text(encoding="utf-8")) if (path / "config.json").exists() else {}
-        cfg = config(old.get("seconds", 30), reward_version="boss-v1")
+        cfg = config(old.get("seconds", 30), reward_version=old.get("reward_version", "boss-v1"),
+                     boss_initial_hp_percent=old.get("boss_initial_hp_percent", 100))
         cfg.update({k: old[k] for k in ("seed", "action_ticks") if k in old})
         return dict(id=path.name, name=path.name, favorite=False, legacy=True,
                     created_at=datetime.fromtimestamp(path.stat().st_ctime, timezone.utc).isoformat(),
@@ -154,6 +163,7 @@ class Archives:
         model = None
         try:
             environment(cfg.get("time_of_day", "day"), cfg.get("weather", "clear"))
+            health_percent(cfg.get("boss_initial_hp_percent", 100))
             for key, value in VERSIONS.items():
                 if key != "reward_version" and cfg.get(key) != value:
                     raise ValueError("incompatible_" + key)
@@ -212,7 +222,7 @@ class Archives:
         count = wins = 0
         recent = deque(maxlen=100)
         life_sum = life_count = 0
-        files = [file for file in (path / "episodes.csv", path / "episodes-v2.csv") if file.exists()]
+        files = [file for file in (path / "episodes.csv", path / "episodes-v2.csv", path / "episodes-v3.csv") if file.exists()]
         for file in files:
             with file.open(encoding="utf-8", newline="") as stream:
                 for row in csv.DictReader(stream):

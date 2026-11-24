@@ -2,7 +2,7 @@ Terraria RL Bridge — 让 AI 在 Terraria 中学习战斗。
 
 连接游戏状态观测、TCP 动作控制与本地 Python PPO 工具。目前主要支持史莱姆王：专用训练场自动重置回合、恢复角色与装备，支持火枪 / 夺命枪预设。
 
-游戏内面板提供训练档案新建、搜索、排序、收藏、重命名、检查点分支及续训，保留奖励 V1 / V2 和新增步数配置；档案列表显示史莱姆王原版小地图头部图标。
+游戏内面板提供训练档案新建、搜索、排序、收藏、重命名、检查点分支及续训，保留奖励 V1 / V2 / V3 和新增步数配置；档案列表显示史莱姆王原版小地图头部图标。
 
 新建与分支可独立选择白天（正午）/ 夜晚（午夜）和晴天 / 雨天；训练期间锁定，自动重置后保持，续训恢复档案配置。旧档案默认白天晴天。训练结束恢复原时间、雨量状态及原版变化机制。
 
@@ -18,3 +18,7 @@ Terraria RL Bridge — 让 AI 在 Terraria 中学习战斗。
 源码与说明：https://github.com/mym060608-arch/Terraria-RL-Agent
 
 English: Local Python PPO bridge for King Slime, with automatic episode resets, archive management, checkpoint branches/resume, V1/V2 rewards and vanilla Boss map icons. Choose day/night and clear/rain independently; settings persist in archives and across resets. Ending training restores prior time/rain and vanilla progression. Includes background training, save/stop and emergency stop. Requires the companion Python toolkit, a dedicated softcore RLTraining character and a single-player rltraining-arena-v1 world. Training replaces character equipment/stats. P opens the panel; NumPad3 stops control. Windows setup: install Python 3.13 and run training/install-service.cmd from the companion repository; explicit consent is required for local dependencies and the per-user login task. The panel supports bounded offline-service recovery and version diagnostics. Code updates restart safely after training and saving finish; save failures, dependency changes or invalid code require attention. Existing users must stop and save, then run the installer once to upgrade task settings. Repository updates remain manual, and training never starts automatically. Version 0.2.2 fixes task-account matching and hotkey initialization timing. Other bosses are not yet supported.
+
+0.3.0：新建训练默认奖励 V3（击败优先、伤害引导、生存约束），仍可选择 V1 / V2。Boss 伤害整局最多 +2、玩家损血按最大 HP 扣分，击败 +8、死亡 -4、超时/消失 -2，每训练步骤 -0.0002；参数为初始实验方案，尚无胜率提升结论。
+训练史莱姆王初始生命支持 1%–100% 整数及 30% / 60% / 100% 快捷选项，默认 100%；每回合重置重新应用，不修改原版最大 HP、攻击、防御或 AI。降低当前 HP 可能触发原版低血量行为。
+续训沿用档案条件；检查点分支可修改奖励与血量，保留模型、优化器及累计步数，独立保存。旧档案缺血量字段按 100% 解释。新增回合奖励分项记录，保留历史 CSV；未实现自动课程晋级或多 Boss 训练。

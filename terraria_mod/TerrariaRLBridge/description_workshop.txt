@@ -7,7 +7,7 @@
 [*]实时读取玩家、敌人、武器与运动状态，通过本地 TCP 接收 AI 控制动作。
 [*]专用训练场自动重置史莱姆王回合、恢复角色与固定装备，支持火枪 / 夺命枪预设。
 [*]游戏内面板支持新建、命名、搜索、排序、收藏及管理训练档案，显示实时训练状态。
-[*]从保存的模型继续训练，或选择检查点创建独立分支；保留奖励 V1 / V2 和新增步数设置。
+[*]从保存的模型继续训练，或选择检查点创建独立分支；保留奖励 V1 / V2 / V3 和新增步数设置。
 [*]时间与天气独立选择：白天正午 / 夜晚午夜 × 晴天 / 雨天。训练期间持续锁定，自动重置后仍生效。
 [*]环境配置随档案保存，分支默认继承并可修改，续训自动恢复；旧档案默认白天晴天。
 [*]结束训练后恢复进入训练前的时间和雨量状态，交还原版时间流逝与天气机制。
@@ -36,3 +36,7 @@
 A tModLoader bridge to a local Python PPO training toolkit, currently focused on King Slime. Includes automatic episode resets, archive search/favorites/renaming, checkpoint branches, resume, V1/V2 rewards, background training and emergency stop.
 Choose day/noon or night/midnight independently of clear or rainy weather. Settings persist across resets and archives, are inherited by branches, and are restored on resume. Ending training restores the prior time/rain state and vanilla progression. Archive rows display the vanilla King Slime map head icon.
 The companion Python toolkit is required and is not included in Workshop. Use a dedicated softcore character named RLTraining and a single-player world generated with seed rltraining-arena-v1. Training replaces this character's equipment and base stats. Press P for the panel and NumPad3 for emergency stop (configurable). On Windows, install Python 3.13 with the py launcher, then run training/install-service.cmd from the local repository. With explicit consent, it installs local dependencies and registers a per-user login task. The panel can recover an initialized offline service with bounded retries and reports version mismatches. Local Python code updates trigger a safe restart only after training and saving finish; dependency changes, invalid code and save failures require attention. Existing users should stop and save, then run the installer once to upgrade task settings. Repository updates remain manual; training never starts automatically. Version 0.2.2 also fixes task-account matching and hotkey initialization timing.
+
+0.3.0：新建训练默认奖励 V3（击败优先、伤害引导、生存约束），仍可选择 V1 / V2。Boss 伤害整局最多 +2、玩家损血按最大 HP 扣分，击败 +8、死亡 -4、超时/消失 -2，每训练步骤 -0.0002；参数为初始实验方案，尚无胜率提升结论。
+训练史莱姆王初始生命支持 1%–100% 整数及 30% / 60% / 100% 快捷选项，默认 100%；每回合重置重新应用，不修改原版最大 HP、攻击、防御或 AI。降低当前 HP 可能触发原版低血量行为。
+续训沿用档案条件；检查点分支可修改奖励与血量，保留模型、优化器及累计步数，独立保存。旧档案缺血量字段按 100% 解释。新增回合奖励分项记录，保留历史 CSV；未实现自动课程晋级或多 Boss 训练。

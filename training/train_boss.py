@@ -13,19 +13,23 @@ from rl_agent.boss_env import BossEnv
 class Episodes(BaseCallback):
     def __init__(self, path):
         super().__init__()
+        self.fields = ["round", "result", "survival_seconds", "boss_damage", "reward", "boss_remaining_life",
+                       "boss_initial_life", "boss_max_life", "boss_damage_reward", "player_hurt_penalty",
+                       "terminal_reward", "step_penalty", "episode_reward", "player_life_lost", "episode_steps"]
         existing = path.exists() and path.stat().st_size > 0
         if existing:
-            with path.open(encoding="utf-8") as previous:
-                extended = "boss_remaining_life" in previous.readline()
-            if not extended:
-                # 保留旧表原样，新回合写扩展表，统计同时读取两者。
-                path = path.with_name("episodes-v2.csv")
-                existing = path.exists() and path.stat().st_size > 0
-        self.extended = True
+            with path.open(encoding="utf-8", newline="") as previous:
+                if next(csv.reader(previous)) != self.fields:
+                    path = path.with_name("episodes-v3.csv")
+        existing = path.exists() and path.stat().st_size > 0
+        if existing:
+            with path.open(encoding="utf-8", newline="") as previous:
+                if next(csv.reader(previous)) != self.fields:
+                    raise ValueError("incompatible_episode_csv_header")
         self.file = path.open("a", newline="", encoding="utf-8")
         self.writer = csv.writer(self.file)
         if not existing:
-            self.writer.writerow(["round", "result", "survival_seconds", "boss_damage", "reward", "boss_remaining_life"])
+            self.writer.writerow(self.fields)
         self.reward = 0
         self.last_reward = 0
 
@@ -34,8 +38,9 @@ class Episodes(BaseCallback):
         if self.locals["dones"][0]:
             info = self.locals["infos"][0]
             row = [info["round"], info["result"], info["ticks"] / 60, info["damage"], self.reward]
-            if self.extended:
-                row.append(info.get("boss_remaining_life", ""))
+            row.extend(info.get(key, "") for key in self.fields[5:])
+            if info.get("episode_reward") is not None:
+                row[self.fields.index("episode_reward")] = self.reward
             self.writer.writerow(row)
             self.file.flush()
             self.last_reward = self.reward

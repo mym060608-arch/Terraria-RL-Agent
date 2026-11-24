@@ -10,7 +10,8 @@ class FakeClient:
         self.status = dict(enabled=True, safe=True, transport_instance_id="a", action_world_id="b",
                            state="completed", action_id=0, reason="")
         self.arena = dict(synchronized=True, session_id="s", phase="armed", round=0,
-                          ticks=0, damage=0, boss_max_life=100, last_reward=0,
+                          ticks=0, damage=0, boss_max_life=100, boss_initial_life=100,
+                          player_max_life=100, player_life_lost=0, last_reward=0,
                           result="none", observation=[0.] * 12)
         self.result = "timeout"
         self.resets = 0

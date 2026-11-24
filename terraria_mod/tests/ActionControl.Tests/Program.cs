@@ -141,6 +141,9 @@ Arm(); a.Submit(World(),1,true,1);
 bool wrote=false;
 a.Tick(out _,out _, (x,j)=> { Check(Field(a.Info("s"),"state")=="received", "application ACK follows write"); wrote=x==1 && j; });
 Check(wrote && Field(a.Info("s"),"state")=="applied","application publication");
+foreach (int percent in new[] { 1, 30, 60, 100 })
+    Check(TerrariaRLBridge.Training.BossEpisode.InitialLife(2000, percent) == 20 * percent, "initial HP percentage " + percent);
+Check(TerrariaRLBridge.Training.BossEpisode.InitialLife(1, 1) == 1, "minimum initial HP");
 var episode = new TerrariaRLBridge.Training.BossEpisode();
 Check(!episode.Active && !episode.Advance(false, true, false), "arena defaults off");
 episode.Arm(2); episode.Begin(); episode.Begin();

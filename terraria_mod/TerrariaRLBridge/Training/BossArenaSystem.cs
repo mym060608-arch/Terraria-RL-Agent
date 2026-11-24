@@ -26,7 +26,9 @@ public sealed class BossArenaSystem : ModSystem
     private NPC boss;
     private bool killed;
     private bool synchronized;
-    private int minLife, maxLife;
+    private int minLife, maxLife, initialLife, remainingLife, hpPercent = 100, playerLifeLost;
+    public int InitialLife => initialLife;
+    public int MaxLife => maxLife;
     public Vector2 AimTarget => boss != null ? boss.Center : Main.LocalPlayer.Center + new Vector2(100, 0);
     private long revocation;
     private int delay;
@@ -34,9 +36,11 @@ public sealed class BossArenaSystem : ModSystem
     private string session = "";
     private RemoteActions Actions => ModContent.GetInstance<BridgeSystem>().Actions;
 
-    public string Start(int seconds, bool training = false, string loadoutId = "musket", string bossId = "king_slime", string timeOfDay = "day", string weather = "clear")
+    public string Start(int seconds, bool training = false, string loadoutId = "musket", string bossId = "king_slime", string timeOfDay = "day", string weather = "clear", int bossInitialHpPercent = 100)
     {
         if (Active) return "already_active";
+        if (bossInitialHpPercent < 1 || bossInitialHpPercent > 100) return "invalid_boss_initial_hp_percent";
+        hpPercent = bossInitialHpPercent;
         if (timeOfDay is not ("day" or "night") || weather is not ("clear" or "rain")) return "invalid_training_environment";
         if (bossId != scenario.Id) return "boss_unavailable";
         if (loadoutId is not ("musket" or "undertaker")) return "loadout_unavailable";
@@ -117,9 +121,12 @@ public sealed class BossArenaSystem : ModSystem
             if (synchronized ? Actions.ConsumeReset() : --delay <= 0) BeginRound();
             return;
         }
-        if (boss != null) minLife = Math.Min(minLife, killed ? 0 : Math.Max(0, boss.life));
         bool present = boss != null && boss.active && boss.type == scenario.NpcType &&
             Npcs.Contains(boss);
+        if (killed || present) {
+            remainingLife = killed ? 0 : Math.Max(0, boss.life);
+            minLife = Math.Min(minLife, remainingLife);
+        }
         if (scenario.Advance(Episode, trainee.dead, killed, present))
         {
             Actions.CancelPending("arena_round_ended"); trainee.GetModPlayer<RLControlPlayer>().ReleaseRemote();
@@ -151,8 +158,16 @@ public sealed class BossArenaSystem : ModSystem
         int index = scenario.Spawn(bossBottom, trainee.whoAmI);
         if (index < 0 || index >= Main.maxNPCs || !Main.npc[index].active) { Stop("spawn_failed"); return; }
         boss = Main.npc[index]; Npcs.Spawned(boss, true);
-        minLife = maxLife = boss.lifeMax;
+        maxLife = boss.lifeMax;
+        boss.life = remainingLife = initialLife = minLife = BossEpisode.InitialLife(maxLife, hpPercent);
+        playerLifeLost = 0;
         Episode.Begin(); Publish("round_start");
+    }
+
+    public void RecordHurt(Player player, int damage)
+    {
+        if (Episode.Phase == "running" && ReferenceEquals(player, trainee))
+            playerLifeLost += Math.Min(Math.Max(0, player.statLife), Math.Max(0, damage));
     }
 
     public void NotifyKilled(NPC npc)
@@ -177,7 +192,9 @@ public sealed class BossArenaSystem : ModSystem
         round = Episode.Round, wins = Episode.Wins, losses = Episode.Losses, timeouts = Episode.Timeouts,
         ticks = Episode.Ticks, limit_ticks = Episode.Limit, result = Episode.Result,
         last_reward = Episode.Reward, total_reward = Episode.TotalReward, synchronized,
-        damage = maxLife - minLife, boss_max_life = maxLife, boss_remaining_life = minLife,
+        damage = initialLife - minLife, boss_max_life = maxLife, boss_remaining_life = remainingLife,
+        boss_initial_life = initialLife, boss_initial_hp_percent = hpPercent,
+        player_life_lost = playerLifeLost, player_max_life = trainee?.statLifeMax2 ?? 100,
         observation = trainee == null ? new float[12] : new float[] {
             trainee.statLife / 100f, trainee.velocity.X / 20f, trainee.velocity.Y / 20f,
             (AimTarget.X - trainee.Center.X) / 1000f, (AimTarget.Y - trainee.Center.Y) / 1000f,
@@ -194,6 +211,13 @@ public sealed class BossArenaSystem : ModSystem
     public override void OnWorldUnload() => Stop("world_unloaded");
     public override void ClearWorld() { Stop("world_cleared"); Episode = new(); session = ""; Publish(); }
     public override void Unload() => Stop("mod_unloaded");
+}
+
+// OnHurt 在扣血前调用，裁掉过量伤害；回血不抵销既有损血。
+public sealed class ArenaRewardPlayer : ModPlayer
+{
+    public override void OnHurt(Player.HurtInfo info) =>
+        ModContent.GetInstance<BossArenaSystem>().RecordHurt(Player, info.Damage);
 }
 
 public sealed class ArenaNpc : GlobalNPC

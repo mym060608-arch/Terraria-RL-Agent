@@ -3,6 +3,11 @@ namespace TerrariaRLBridge.Training;
 // 纯回合状态：终态只结算一次；消失不等于击败，安全停止不记作胜负。
 public sealed class BossEpisode
 {
+    public static int InitialLife(int maximum, int percent)
+    {
+        if (maximum < 1 || percent < 1 || percent > 100) throw new System.ArgumentOutOfRangeException();
+        return System.Math.Max(1, (int)((long)maximum * percent / 100));
+    }
     public string Phase { get; private set; } = "stopped";
     public string Result { get; private set; } = "none";
     public int Round { get; private set; }

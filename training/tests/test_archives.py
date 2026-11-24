@@ -80,7 +80,7 @@ class ArchiveTests(unittest.TestCase):
             legacy.mkdir()
             self.assertEqual(service.archives.read(legacy)['config']['reward_version'], 'boss-v1')
             fresh = run('new')
-            self.assertEqual(service.archives.detail(fresh)['config']['reward_version'], 'boss-v2')
+            self.assertEqual(service.archives.detail(fresh)['config']['reward_version'], 'boss-v3')
 
     def test_real_ppo_isolation_resume_branch_and_restart(self):
         from stable_baselines3 import PPO
@@ -132,7 +132,7 @@ class ArchiveTests(unittest.TestCase):
                 service.worker.join(30)
                 self.assertEqual(service.status['state'], 'completed', service.status)
                 return result['archive_id']
-            origin = run('new', steps=128)
+            origin = run('new', steps=128, boss_initial_hp_percent=30)
             run('resume', steps=1, archive_id=origin)
             source = service.archives.path(origin)
             self.assertEqual(PPO.load(source/'last.zip').num_timesteps, 129)
@@ -146,9 +146,11 @@ class ArchiveTests(unittest.TestCase):
                     service.request(dict(command='branch', archive_id=origin, checkpoint=invalid, steps=1))
             choices = service.request(dict(command='archives'))['archives'][0]['checkpoints']
             self.assertEqual(next(c['steps'] for c in choices if c['key'] == key), 128)
-            branch = run('branch', steps=131, archive_id=origin, checkpoint=key, name='指定检查点分支')
+            branch = run('branch', steps=131, archive_id=origin, checkpoint=key, name='指定检查点分支', boss_initial_hp_percent=60)
             detail = service.archives.detail(branch)
             self.assertEqual((detail['source']['checkpoint'], detail['inherited_steps']), (key, 128))
+            self.assertEqual(detail['config']['boss_initial_hp_percent'], 60)
+            self.assertEqual(service.archives.detail(origin)['config']['boss_initial_hp_percent'], 30)
             self.assertEqual((detail['requested_steps'], detail['target_steps'], detail['model_steps']), (131, 259, 259))
             self.assertEqual(PPO.load(service.archives.path(branch)/'last.zip').n_steps, 128)
             self.assertEqual(hashes(), before)

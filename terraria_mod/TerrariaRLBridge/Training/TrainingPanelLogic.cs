@@ -8,7 +8,7 @@ namespace TerrariaRLBridge.Training;
 // 与 UI 共用的状态判断和列表查询；不依赖游戏、不读取模型。
 public static class TrainingPanelLogic
 {
-    public const int ServiceVersion = 5;
+    public const int ServiceVersion = 6;
     public static string ServiceBlock(int version, string updateState) => version < ServiceVersion
         ? "训练服务版本过旧：请更新本地仓库并运行 training/install-service.cmd"
         : version > ServiceVersion ? "Mod 版本过旧：请更新并重新构建加载 Mod"
@@ -121,7 +121,7 @@ public static class TrainingPanelLogic
     }
 }
 
-public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip", string RewardVersion = null, string TimeOfDay = null, string Weather = null);
+public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip", string RewardVersion = null, string TimeOfDay = null, string Weather = null, int? BossInitialHpPercent = null);
 public sealed class PanelIntentQueue
 {
     public PanelIntent Pending { get; private set; }

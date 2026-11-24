@@ -137,8 +137,9 @@ class TrainingService:
                 initial = 0
                 if command == "new":
                     cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"),
-                                 data.get("reward_version") or "boss-v2",
-                                 data.get("time_of_day", "day"), data.get("weather", "clear"))
+                                 data.get("reward_version") or "boss-v3",
+                                 data.get("time_of_day", "day"), data.get("weather", "clear"),
+                                 data.get("boss_initial_hp_percent", 100))
                     archive = self.archives.create(data.get("name", ""), cfg)
                 else:
                     identity = data.get("archive_id") or self.active_archive
@@ -154,6 +155,14 @@ class TrainingService:
                     initial, error, actual = self.archives.inspect(path, cfg, model_path=checkpoint)
                     if error:
                         raise ValueError(error)
+                    from training.archives import health_percent
+                    hp = data.get("boss_initial_hp_percent")
+                    if hp is not None:
+                        health_percent(hp)
+                        if command == "resume" and hp != cfg["boss_initial_hp_percent"]:
+                            raise ValueError("health_change_requires_new_branch")
+                        if command == "branch":
+                            cfg = dict(cfg, boss_initial_hp_percent=hp)
                     requested_reward = data.get("reward_version")
                     if command == "resume" and requested_reward and requested_reward != cfg["reward_version"]:
                         raise ValueError("reward_change_requires_new_branch")

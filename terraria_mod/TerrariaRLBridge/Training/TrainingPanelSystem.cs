@@ -51,6 +51,12 @@ public sealed partial class TrainingPanelSystem : ModSystem
 
     private string status = "unknown", message = "等待连接本地 Python 服务";
     private int seconds = 30;
+    private int activeHpPercent = 100;
+    private string HealthStatus() {
+        var arena = ModContent.GetInstance<BossArenaSystem>();
+        return $"{activeHpPercent}%" + (owned && authorized && arena.Active && arena.Episode.Round > 0 && arena.MaxLife > 0
+            ? $" · {arena.InitialLife}/{arena.MaxLife}" : " · 实际 HP 待生成");
+    }
     private bool rewardV2Available, environmentAvailable;
     private string timeOfDay = "day", weather = "clear", branchTime = "day", branchWeather = "clear";
     private string activeTime = "day", activeWeather = "clear";
@@ -114,10 +120,16 @@ public sealed partial class TrainingPanelSystem : ModSystem
         var budgetInput = command == "branch" ? branchSteps : stepInput;
         if(!TrainingPanelLogic.TrySteps(budgetInput.Value, out int steps)) { Notice("新增步数须为 1 至 10000000 的整数"); return; }
         string checkpoint = command == "branch" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
-        string rewardVersion = command == "branch" ? branchReward : command == "new" ? "boss-v2" : null;
+        int? hp = null;
+        if (command != "resume") {
+            if (!int.TryParse((command == "branch" ? branchHpInput : hpInput).Value, out int value) || value < 1 || value > 100)
+            { Notice("Boss 初始血量须为 1–100 的整数百分比"); return; }
+            hp = value;
+        }
+        string rewardVersion = command == "branch" ? branchReward : command == "new" ? newReward : null;
         if(rewardVersion == "boss-v2" && !rewardV2Available) { Notice("奖励 V2 需要重启新版训练服务，连接后再试"); return; }
         if(!environmentAvailable) { Notice("请重启新版 Python 训练服务以支持时间和天气配置"); return; }
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command == "branch" ? branchTime : timeOfDay, command == "resume" ? null : command == "branch" ? branchWeather : weather))) { Notice("已有操作排队"); return; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command == "branch" ? branchTime : timeOfDay, command == "resume" ? null : command == "branch" ? branchWeather : weather, hp))) { Notice("已有操作排队"); return; }
         TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
@@ -128,7 +140,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather);
+        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather,intent.BossInitialHpPercent);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -136,7 +148,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
         }
     }
-    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion, string selectedTime, string selectedWeather)
+    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion, string selectedTime, string selectedWeather, int? hpPercent)
     {
         string blocked=StartReason(command,archiveId,current);
         if(blocked!=null) { Notice(blocked); return; }
@@ -151,7 +163,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion,selectedTime:selectedTime,selectedWeather:selectedWeather);
+            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion,selectedTime:selectedTime,selectedWeather:selectedWeather,hpPercent:hpPercent);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
@@ -171,10 +183,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null)
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null, int? hpPercent = null)
     {
         pendingCommand = command;
-        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
+        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, boss_initial_hp_percent = hpPercent, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
     private void UpdatePanelKeybind()
     {
@@ -240,6 +252,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                 if (data.TryGetProperty("archive_id", out var id)) activeId = id.GetString();
                 if (data.TryGetProperty("config", out var cfg)) {
                     activeSeconds = cfg.GetProperty("seconds").GetInt32();
+                    activeHpPercent = cfg.TryGetProperty("boss_initial_hp_percent", out var hp) ? hp.GetInt32() : 100;
                     activeLoadout = cfg.GetProperty("loadout_id").GetString();
                     activeBoss = cfg.GetProperty("boss_id").GetString();
                     activeTime = cfg.TryGetProperty("time_of_day", out var tod) ? tod.GetString() : "day";
@@ -265,11 +278,11 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     Restore();
                 }
                 if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n{Fit(serviceInfo, contentW, .85f)}\n{TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n{Fit(serviceInfo, contentW, .85f)}\n{TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\nBoss 初始 HP：{HealthStatus()}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();
-                    string result = ModContent.GetInstance<BossArenaSystem>().Start(activeSeconds, true, activeLoadout, activeBoss, activeTime, activeWeather);
+                    string result = ModContent.GetInstance<BossArenaSystem>().Start(activeSeconds, true, activeLoadout, activeBoss, activeTime, activeWeather, activeHpPercent);
                     if (!result.StartsWith("armed_")) { message = result; Halt("stop"); }
                     else { authorized = true; Main.autoPause = false; Main.instance.InactiveSleepTime = TimeSpan.Zero; }
                 }
