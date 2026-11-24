@@ -219,33 +219,8 @@ class Archives:
         return result
 
     def stats(self, path):
-        count = wins = 0
-        recent = deque(maxlen=100)
-        life_sum = life_count = 0
-        files = [file for file in (path / "episodes.csv", path / "episodes-v2.csv", path / "episodes-v3.csv") if file.exists()]
-        for file in files:
-            with file.open(encoding="utf-8", newline="") as stream:
-                for row in csv.DictReader(stream):
-                    try:
-                        if row["result"] not in ("victory", "death", "timeout", "despawn"):
-                            continue
-                        reward = float(row["reward"])
-                        if not math.isfinite(reward):
-                            continue
-                        win = row["result"] == "victory"
-                        count += 1
-                        wins += win
-                        recent.append((win, reward))
-                        if row.get("boss_remaining_life"):
-                            life_sum += float(row["boss_remaining_life"])
-                            life_count += 1
-                    except (ValueError, KeyError, TypeError):
-                        continue  # Interrupted final CSV lines are not completed episodes.
-        return dict(episodes=count if files else None, wins=wins if files else None,
-                    win_rate=wins/count if count else None,
-                    recent_win_rate=sum(w for w, _ in recent)/len(recent) if recent else None,
-                    recent_reward=sum(r for _, r in recent)/len(recent) if recent else None,
-                    boss_remaining_life=life_sum/life_count if life_count else None)
+        from evaluation.boss_statistics import Statistics, read_rows
+        return Statistics(read_rows(path)).summary()
 
     def detail(self, identity, *, full=True):
         path = self.path(identity)

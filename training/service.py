@@ -67,6 +67,8 @@ class TrainingService:
 
     def check_lease(self, now=None):
         with self.lock:
+            if self.status["state"] == "saving":
+                return  # 清理/发布检查点不再占用动作环境，不能改写已确定的结束原因。
             age = (time.monotonic() if now is None else now) - self.last_poll
             # 仅动作通道仍反馈游戏停顿时给有界恢复窗口，断线不恢复。
             limit = 35 if self.status['state'] == 'waiting_game' else 8
@@ -109,6 +111,63 @@ class TrainingService:
                 return self.response(shutdown=True)
             if command in ("archives", "rename", "favorite") and busy:
                 raise ValueError("archive_management_wait_for_training_stop")
+            if command in ("statistics", "export", "evaluate"):
+                if busy: raise ValueError("environment_busy_stop_first")
+                path = self.archives.path(data.get("archive_id"))
+                archive = self.archives.read(path)
+                from evaluation.boss_statistics import Statistics, read_rows, chart
+                if command == "evaluate":
+                    if data.get('client_version') != PROTOCOL_VERSION:
+                        raise ValueError('incompatible_service_protocol_update_mod_and_repository')
+                    self.check_update(force=True)
+                    if self.updates.state != 'current' or self.shutdown_requested.is_set():
+                        raise ValueError('service_update_pending')
+                    if 'save_failed' in self.status.get('error',''): raise ValueError('save_failed_resolve_before_evaluation')
+                    count = data.get('evaluation_episodes', 20)
+                    deterministic = data.get('deterministic', True)
+                    if type(count) is not int or not 1 <= count <= 10000 or type(deterministic) is not bool:
+                        raise ValueError('invalid_evaluation_settings')
+                    key = data.get('checkpoint', 'last.zip')
+                    checkpoint = self.archives.checkpoints(path).get(key)
+                    if checkpoint is None: raise ValueError('checkpoint_not_found')
+                    cfg = dict(archive['config'])
+                    initial, error, _ = self.archives.inspect(path, cfg, model_path=checkpoint)
+                    if error: raise ValueError(error)
+                    from training.archives import health_percent, PRESETS
+                    cfg.update(environment(data.get('time_of_day') or cfg['time_of_day'], data.get('weather') or cfg['weather']))
+                    cfg['boss_initial_hp_percent'] = health_percent(cfg['boss_initial_hp_percent'] if data.get('boss_initial_hp_percent') is None else data['boss_initial_hp_percent'])
+                    preset = data.get('loadout_id') or cfg['loadout_id']
+                    if preset not in PRESETS: raise ValueError('loadout_unavailable')
+                    cfg.update(loadout_id=preset, loadout=PRESETS[preset])
+                    import uuid
+                    folder = path / 'evaluations' / uuid.uuid4().hex
+                    if folder.parent.resolve() != path.resolve() / 'evaluations': raise ValueError('invalid_evaluation_directory')
+                    folder.mkdir(parents=True)
+                    self.active_archive = archive['id']; self.evaluation_checkpoint = key
+                    self.cancel.clear()
+                    self.status = dict(state='connecting', steps=0, episodes=0, wins=0, reward=None,error='',reason='',
+                        mode='evaluation', archive_id=archive['id'], archive_name=archive['name'],config=cfg,
+                        evaluation_episodes=count,model_steps=initial,target_steps=initial,statistics=Statistics().summary(),trend=[])
+                    from evaluation.boss_evaluate import run
+                    self.worker = threading.Thread(target=run,args=(self,checkpoint,cfg,count,deterministic,folder),daemon=True)
+                    self.worker.start()
+                    return self.response()
+                evaluations = []
+                for file in sorted((path / 'evaluations').glob('*/evaluation.json')):
+                    if file.resolve().is_relative_to(path.resolve()) and not file.is_symlink():
+                        evaluations.append(dict(json.loads(file.read_text(encoding='utf-8')), id=file.parent.name))
+                selected = data.get('evaluation_id')
+                if selected:
+                    if selected not in [e['id'] for e in evaluations]: raise ValueError('evaluation_not_found')
+                    rows = list(read_rows(path / 'evaluations' / selected))
+                else: rows = list(read_rows(path))
+                metric, window = data.get('metric','reward'), data.get('window',10)
+                graph = chart(rows,metric,window,evaluation=bool(selected))
+                if command == 'export':
+                    from evaluation.boss_export import export
+                    location = export(self.root, archive['name'] + (' / 独立评估' if selected else ' / 训练'), rows,metric,window,data.get('format','png'),evaluation=bool(selected))
+                    return self.response(export_path=location)
+                return self.response(analytics=dict(summary=Statistics(rows).summary(),chart=graph,evaluations=evaluations))
             if command == "archives":
                 return self.response(archives=self.archives.listing())
             if command in ("rename", "favorite"):
@@ -194,12 +253,12 @@ class TrainingService:
                 self.cancel.clear()
                 self.stop_kind = "stopped"
                 self.status = dict(state="connecting", steps=0, episodes=0, wins=0, reward=0., error="", reason="")
-                self.status.update(archive_id=archive["id"], archive_name=archive["name"], config=cfg, additional_steps=steps, target_steps=initial+steps)
+                self.status.update(mode="training", model_steps=initial, archive_id=archive["id"], archive_name=archive["name"], config=cfg, additional_steps=steps, target_steps=initial+steps)
                 logging.info('training_start command=%s steps=%s seconds=%s resume=%s', command, steps, seconds, checkpoint)
                 self.worker = threading.Thread(target=self.train, args=(steps, seconds, checkpoint), daemon=True)
                 self.worker.start()
             elif command in ("pause", "stop"):
-                if busy and not self.cancel.is_set():
+                if busy and self.status["state"] != "saving" and not self.cancel.is_set():
                     self.stop_kind = "paused" if command == "pause" else "stopped"
                     self.status['reason'] = str(data.get('reason') or ('user_pause' if command == 'pause' else 'user_stop'))[:200]
                     logging.info('training_stop_request reason=%s', self.status['reason'])
@@ -227,6 +286,7 @@ class TrainingService:
                         if not service.cancel.is_set():
                             service.status["state"] = "running"
                             service.status['reason'] = ''
+                        service.status["model_steps"] = self.num_timesteps
                         service.status["steps"] = self.num_timesteps - initial_steps
                         if self.locals["dones"][0]:
                             info = self.locals["infos"][0]
@@ -246,7 +306,15 @@ class TrainingService:
             model = PPO.load(checkpoint, env=env, device="cpu") if checkpoint else PPO(
                 "MlpPolicy", env, **cfg["ppo"], seed=cfg["seed"], device="cpu", verbose=0)
             initial_steps = model.num_timesteps
-            episodes = Episodes(run / "episodes.csv")
+            from evaluation.boss_statistics import Statistics, read_rows, normalize
+            statistics = Statistics(read_rows(run))
+            def completed(row):
+                statistics.add(normalize(row))
+                with self.lock:
+                    self.status.update(statistics=statistics.summary(), trend=list(statistics.points))
+            episodes = Episodes(run / "episodes.csv", on_episode=completed)
+            with self.lock:
+                self.status.update(statistics=statistics.summary(), trend=list(statistics.points))
             with self.lock:
                 if not self.cancel.is_set():
                     self.status["state"] = "awaiting_authorization"
@@ -259,6 +327,8 @@ class TrainingService:
                 self.status["error"] = f"{type(exc).__name__}: {exc}"
                 self.status['reason'] = str(exc).split(':', 1)[0]
         finally:
+            with self.lock:
+                self.status["state"] = "saving"
             try:
                 if env is not None:
                     env.close()

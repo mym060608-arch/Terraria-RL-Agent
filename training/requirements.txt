@@ -2,3 +2,6 @@
 -r ../rl_agent/requirements.txt
 stable-baselines3>=2.7,<3
 tensorboard>=2.20,<3
+
+# PNG analytics export.
+pillow>=10,<14

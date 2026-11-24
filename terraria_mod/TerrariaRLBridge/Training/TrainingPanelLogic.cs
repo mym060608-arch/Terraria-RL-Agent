@@ -8,7 +8,12 @@ namespace TerrariaRLBridge.Training;
 // 与 UI 共用的状态判断和列表查询；不依赖游戏、不读取模型。
 public static class TrainingPanelLogic
 {
-    public const int ServiceVersion = 6;
+    // 图表和无游戏测试共用同一解析入口；steps 是绘图坐标，评估时为回合序号。
+    public static JsonElement[] ChartPoints(JsonElement data) => data.ValueKind == JsonValueKind.Array
+        ? data.EnumerateArray().Where(p => Number(p,"steps").HasValue).ToArray() : Array.Empty<JsonElement>();
+    public static string StatusActionKind(bool evaluation, string state, bool saving) =>
+        saving ? "wait" : Busy(state) ? "stop" : evaluation ? "evaluation_config" : "resume";
+    public const int ServiceVersion = 7;
     public static string ServiceBlock(int version, string updateState) => version < ServiceVersion
         ? "训练服务版本过旧：请更新本地仓库并运行 training/install-service.cmd"
         : version > ServiceVersion ? "Mod 版本过旧：请更新并重新构建加载 Mod"
@@ -35,7 +40,7 @@ public static class TrainingPanelLogic
             if (!current) {
                 var item = archives.FirstOrDefault(a => Text(a,"id") == id);
                 if (item.ValueKind == JsonValueKind.Undefined) return "所选档案不在列表，请刷新";
-                if (command == "branch" && Child(item,"checkpoints") is { ValueKind: JsonValueKind.Array } choices && choices.EnumerateArray().Any(c => Text(c,"error")=="")) return null;
+                if ((command is "branch" or "evaluate") && Child(item,"checkpoints") is { ValueKind: JsonValueKind.Array } choices && choices.EnumerateArray().Any(c => Text(c,"error")=="")) return null;
                 if (!Flag(item,"compatible")) return "不可加载：" + Text(item,"incompatibility");
             }
         }
@@ -191,5 +196,18 @@ public sealed class ServiceStartupWait
     public bool Expire(DateTime now) {
         if (until == default || now < until) return false;
         until = default; return true;
+    }
+}
+
+// 只在响应明确携带曲线时替换。结束、停止及不带曲线的响应保留已收到的数据。
+public sealed class LiveRewardTrend
+{
+    public JsonElement Points { get; private set; }
+    public string Label { get; private set; } = "奖励 · 累计训练步数";
+    public bool Apply(JsonElement response) {
+        if (!response.TryGetProperty("trend",out var trend) || trend.ValueKind != JsonValueKind.Array) return false;
+        Points=trend.Clone();
+        Label=TrainingPanelLogic.Text(response,"mode")=="evaluation" ? "奖励 · 评估回合序号" : "奖励 · 累计训练步数";
+        return true;
     }
 }

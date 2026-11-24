@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
-<ItemGroup><Compile Include="../../TerrariaRLBridge/Training/TrainingPanelLogic.cs" /></ItemGroup>
+<ItemGroup><Compile Include="../../TerrariaRLBridge/Training/TrainingPanelLogic.cs" /><Compile Include="../../TerrariaRLBridge/Training/ChartAxis.cs" /></ItemGroup>
 </Project>

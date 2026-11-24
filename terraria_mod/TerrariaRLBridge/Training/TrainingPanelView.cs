@@ -30,7 +30,7 @@ public sealed partial class TrainingPanelSystem
     private TrainingButton rewardButton, hpPresetButton, branchHpPresetButton;
     private static string NextReward(string value) => value == "boss-v1" ? "boss-v2" : value == "boss-v2" ? "boss-v3" : "boss-v1";
     private static void NextHp(TrainingTextInput input) => input.SetValue(input.Value == "30" ? "60" : input.Value == "60" ? "100" : "30");
-    private UIText branchBudget;
+    private UIText branchBudget, dialogTitle;
     private JsonElement[] checkpoints = Array.Empty<JsonElement>();
     private int checkpointIndex;
     private TrainingButton closeButton, navNew, navArchive, navStatus;
@@ -147,7 +147,7 @@ public sealed partial class TrainingPanelSystem
         detailNext = Button(detailTab, "下一页详情", () => { detailPage++; RenderDetails(); });
         detailBack = Button(detailTab, "返回档案列表", () => ShowTab(archiveTab));
         // 名称编辑页。
-        Label(renameTab, new UIText("编辑档案名称 · Enter 确认 / Esc 取消", .88f));
+        dialogTitle = Label(renameTab, new UIText("编辑档案名称 · Enter 确认 / Esc 取消", .88f));
         renameInput = Input(renameTab, "输入名称");
         renameInput.Confirmed = ConfirmName;
         renameInput.Cancelled = CancelName;
@@ -155,7 +155,7 @@ public sealed partial class TrainingPanelSystem
         checkpointButton = Button(branchOptions, "选择检查点", () => checkpointIndex = (checkpointIndex + 1) % checkpoints.Length);
         checkpointButton.Width.Set(0,1);
         branchSteps = Input(branchOptions,"分支新增步数"); branchSteps.Top.Set(36,0); branchSteps.Width.Set(190,0);
-        branchRewardButton = Button(branchOptions, "", () => branchReward = NextReward(branchReward));
+        branchRewardButton = Button(branchOptions, "", () => { if(dialogCommand == "evaluate") evaluationDeterministic = !evaluationDeterministic; else branchReward = NextReward(branchReward); });
         branchRewardButton.Top.Set(36,0); branchRewardButton.Left.Set(200,0); branchRewardButton.Width.Set(-200,1);
         branchHpLabel = Label(branchOptions, new UIText("Boss 初始血量（%）", .75f));
         branchHpInput = Input(branchOptions, "1–100");
@@ -167,6 +167,7 @@ public sealed partial class TrainingPanelSystem
         confirmNameButton = Button(renameTab, "确认", ConfirmName, () => BusyReason() ?? (intents.Pending != null ? "请求已排队" : null));
         cancelNameButton = Button(renameTab, "取消并返回", CancelName, () => pending != null && pendingCommand is "rename" or "branch" ? "请求已发送，请等待结果" : null);
         messageText = Label(panel, new UIText("", .72f));
+        BuildAnalytics();
         state.Activate(); ui.SetState(state);
         ApplyLayout();
         ShowTab(newTab);
@@ -207,7 +208,7 @@ public sealed partial class TrainingPanelSystem
         foreach (var tab in new[] { newTab, archiveTab, statusTab, detailTab, renameTab }) {
             tab.Left.Set(0, 0); tab.Top.Set(0, 0); tab.Width.Set(contentW, 0); tab.Height.Set(contentH, 0);
         }
-        LayoutNew(); LayoutArchive(); LayoutStatus(); LayoutDetail(); LayoutRename();
+        LayoutNew(); LayoutArchive(); LayoutStatus(); LayoutDetail(); LayoutRename(); LayoutAnalytics();
         listDirty = true;
     }
     private void LayoutNew() {
@@ -301,7 +302,7 @@ public sealed partial class TrainingPanelSystem
     }
     private void LayoutStatus() {
         statusText.Left.Set(0, 0); statusText.Top.Set(0, 0);
-        float y = Math.Max(70, Math.Min(contentH / 2 - 30, contentH - 110));
+        float y = contentH - 70;
         float w = Math.Min(320, Math.Max(120, contentW));
         statusActionButton.Left.Set(Math.Max(0, (contentW - w) / 2), 0);
         statusActionButton.Top.Set(y, 0);
@@ -310,7 +311,7 @@ public sealed partial class TrainingPanelSystem
     }
     private void LayoutDetail() {
         detailTitle.Left.Set(0, 0); detailTitle.Top.Set(0, 0);
-        archiveText.Left.Set(0, 0); archiveText.Top.Set(22, 0);
+        archiveText.Left.Set(0, 0); archiveText.Top.Set(58, 0);
         archiveText.Width.Set(contentW, 0); archiveText.Height.Set(Math.Max(60, contentH - 74), 0);
         float y = contentH - 32;
         detailPrev.Left.Set(0, 0); detailPrev.Top.Set(y, 0); detailPrev.Width.Set(120, 0);
@@ -318,6 +319,14 @@ public sealed partial class TrainingPanelSystem
         detailBack.Left.Set(Math.Max(0, contentW - 130), 0); detailBack.Top.Set(y, 0); detailBack.Width.Set(126, 0);
     }
     private void LayoutRename() {
+        // 所有子控件必须在父容器命中区域内；不能在逐帧更新里只改样式不重算布局。
+        branchOptions.Height.Set(dialogCommand == "evaluate" ? 216 : 181,0);
+        if(evaluationWeapon != null) {
+            evaluationWeapon.Top.Set(178,0); evaluationWeapon.Width.Set(Math.Min(300,contentW),0);
+            evaluationWeapon.DisabledReason=SettingsReason;
+            if(dialogCommand == "evaluate") { if(evaluationWeapon.Parent == null) branchOptions.Append(evaluationWeapon); }
+            else evaluationWeapon.Remove();
+        }
         branchTimeButton.Top.Set(104,0); branchTimeButton.Width.Set((contentW-6)/2,0);
         branchWeatherButton.Top.Set(104,0); branchWeatherButton.Left.Set((contentW+6)/2,0); branchWeatherButton.Width.Set((contentW-6)/2,0);
         LayoutHealthRow(branchHpLabel, branchHpInput, branchHpPresetButton, 142, 30);
@@ -328,8 +337,8 @@ public sealed partial class TrainingPanelSystem
         renameInput.Left.Set(0, 0); renameInput.Top.Set(40, 0);
         renameInput.Width.Set(Math.Clamp(contentW * .8f, 200, 760), 0);
         float nameButtonW = Math.Min(200, Math.Max(70, (contentW - 6) / 2));
-        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand == "branch" ? 265 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
-        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand == "branch" ? 265 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
+        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand is "branch" or "evaluate" ? 310 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
+        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand is "branch" or "evaluate" ? 310 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
     }
     private void LayoutHealthRow(UIText label, TrainingTextInput input, TrainingButton presets, float y, float height) {
         // 常驻标签独立于占位文字，输入数值后仍能看见字段含义与单位。
@@ -362,18 +371,26 @@ public sealed partial class TrainingPanelSystem
             branchBudget.SetText(TrainingPanelLogic.TrySteps(branchSteps.Value,out int extra)
                 ? $"继承 {inherited} 步 + 新增 {extra} 步 = 累计目标 {inherited + extra} 步" : "新增步数须为 1 至 10000000 的整数");
         }
+        if(dialogCommand == "evaluate" && branchOptions.Parent != null) {
+            branchRewardButton.SetText("确定性推理：" + (evaluationDeterministic ? "开" : "关"));
+            branchBudget.SetText("评估回合数（上方输入，默认20）；不增加训练步数");
+        }
+        evaluationWeapon.SetText("评估装备：" + Weapon(evaluationLoadout));
+
         statusActionButton.SetText(StatusActionTitle());
-        statusHint.SetText(Fit("训练中可保存并结束；保存完成后可继续。NumPad3 急停。", contentW, .78f));
+        statusHint.SetText(Fit(evaluationMode ? "独立评估仅推理，不增加训练步数。NumPad3 急停。" : "训练中可保存并结束；保存完成后可继续。NumPad3 急停。", contentW, .78f));
         messageText.SetText(Fit(message ?? "", contentW, .72f));
     }
     private bool LiveTraining => status is "connecting" or "awaiting_authorization" or "running" or "waiting_game";
     private bool LiveSaving => status == "saving" || queuedStop != null ||
         ((pendingCommand is "stop" or "pause") && LiveTraining);
-    private string StatusActionTitle() => LiveSaving ? "正在保存…" : LiveTraining ? "保存并结束训练" : "继续训练";
+    private string StatusActionKind() => TrainingPanelLogic.StatusActionKind(evaluationMode,status,LiveSaving);
+    private string StatusActionTitle() => StatusActionKind() switch { "wait" => evaluationMode ? "正在结束评估…" : "正在保存…", "stop" => evaluationMode ? "停止评估" : "保存并结束训练", "evaluation_config" => "重新评估（返回配置）", _ => "继续训练" };
     private string StatusActionReason() {
         if (LiveSaving) return "正在保存，请等待";
         if (status is "offline" or "unknown") return "训练服务尚未连接";
         if (LiveTraining) return null;
+        if(evaluationMode) return string.IsNullOrEmpty(activeId) || !archives.Any(a => TrainingPanelLogic.Text(a,"id")==activeId) ? "请刷新档案列表" : BusyReason();
         return ResumeCurrentReason();
     }
     // 继续操作必须依赖当前活动档案的有效模型；列表未加载或不可兼容时明确禁用。
@@ -393,6 +410,7 @@ public sealed partial class TrainingPanelSystem
         if (LiveTraining) { Halt("stop"); return; }
         string reason = StatusActionReason();
         if (reason != null) { Notice(reason); return; }
+        if(StatusActionKind() == "evaluation_config") { selectedId=activeId; OpenNameDialog("evaluate"); return; }
         QueueStart("resume", activeId, true);
     }
     private void ChangedFilter() { listPage = 0; listDirty = true; }
@@ -488,8 +506,9 @@ public sealed partial class TrainingPanelSystem
     private void OpenNameDialog(string command) {
         var row = SelectedArchive(); if (row.ValueKind == JsonValueKind.Undefined) { Notice("请选择档案"); return; }
         renameId = selectedId; dialogCommand = command;
+        dialogTitle.SetText(command == "evaluate" ? "评估模型 · 检查点与评估条件" : "编辑档案名称 · Enter 确认 / Esc 取消");
         branchOptions.Remove();
-        if(command=="branch") {
+        if(command is "branch" or "evaluate") {
             var choices=TrainingPanelLogic.Child(row,"checkpoints");
             if(choices.ValueKind!=JsonValueKind.Array) { Notice("请重启新版训练服务并刷新档案");return; }
             checkpoints=choices.EnumerateArray().Where(c=>TrainingPanelLogic.Text(c,"error")=="" && TrainingPanelLogic.Number(c,"steps").HasValue).ToArray();
@@ -501,16 +520,17 @@ public sealed partial class TrainingPanelSystem
             branchWeather = TrainingPanelLogic.Text(sourceConfig,"weather") == "rain" ? "rain" : "clear";
             branchReward = TrainingPanelLogic.Text(TrainingPanelLogic.Child(row,"config"),"reward_version");
         }
+        if (command == "evaluate") { branchSteps.SetValue("20"); evaluationDeterministic = true; evaluationLoadout = TrainingPanelLogic.Text(TrainingPanelLogic.Child(row,"config"),"loadout_id"); }
         LayoutRename();renameTab.Recalculate();
         renameInput.SetValue(TrainingPanelLogic.Text(row, "name") + (command == "branch" ? " 分支" : ""));
-        ShowTab(renameTab); renameInput.Focus(); Notice(command == "rename" ? "请输入新名称；目录和 ID 保持不变" : "请输入分支名称；来源档案保持不变");
+        ShowTab(renameTab); renameInput.Focus(); Notice(command == "evaluate" ? "选择检查点，填写评估回合数；默认沿用来源配置" : command == "rename" ? "请输入新名称；目录和 ID 保持不变" : "请输入分支名称；来源档案保持不变");
     }
     private void ConfirmName() {
         if (renameInput.IsComposing) { Notice("请先完成输入法选字"); return; }
         string name = renameInput.Value.Trim();
         if (name.Length == 0) { Notice("名称不能为空"); return; }
         renameInput.Blur();
-        if (dialogCommand == "branch") QueueStart("branch", renameId, false, name); else QueueEdit("rename", renameId, name);
+        if (dialogCommand is "branch" or "evaluate") QueueStart(dialogCommand, renameId, false, name); else QueueEdit("rename", renameId, name);
     }
     private void CancelName() { if (pending != null && pendingCommand is "rename" or "branch") { Notice("请求已发送，不能取消"); return; } intents.Clear(); renameInput.Blur(); ShowTab(archiveTab); Notice("名称编辑已取消，档案未修改"); }
     private void OpenDetails() { detailArchive = SelectedArchive(); if (detailArchive.ValueKind == JsonValueKind.Undefined) { Notice("请选择档案"); return; } detailPage = 0; RenderDetails(); ShowTab(detailTab); }
@@ -533,7 +553,7 @@ public sealed partial class TrainingPanelSystem
         int width = Math.Max(40, (int)(contentW / 6.2f));
         lines = lines.SelectMany(line => Enumerable.Range(0, Math.Max(1, (line.Length + width - 1) / width))
             .Select(i => line.Substring(i * width, Math.Min(width, line.Length - i * width)))).ToList();
-        int perPage = Math.Max(6, (int)((contentH - 80) / 15f));
+        int perPage = Math.Max(6, (int)((contentH - 116) / 15f));
         int pages = Math.Max(1, (lines.Count + perPage - 1) / perPage);
         detailPage = ((detailPage % pages) + pages) % pages;
         detailTitle.SetText(Fit($"档案详情 · {TrainingPanelLogic.Text(detailArchive, "name")} · {detailPage + 1}/{pages}", contentW, .88f));

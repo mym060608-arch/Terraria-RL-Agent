@@ -11,16 +11,16 @@ from rl_agent.boss_env import BossEnv
 
 
 class Episodes(BaseCallback):
-    def __init__(self, path):
+    def __init__(self, path, on_episode=None):
         super().__init__()
         self.fields = ["round", "result", "survival_seconds", "boss_damage", "reward", "boss_remaining_life",
                        "boss_initial_life", "boss_max_life", "boss_damage_reward", "player_hurt_penalty",
-                       "terminal_reward", "step_penalty", "episode_reward", "player_life_lost", "episode_steps"]
+                       "terminal_reward", "step_penalty", "episode_reward", "player_life_lost", "episode_steps", "player_max_life", "episode_id", "model_steps"]
         existing = path.exists() and path.stat().st_size > 0
         if existing:
             with path.open(encoding="utf-8", newline="") as previous:
                 if next(csv.reader(previous)) != self.fields:
-                    path = path.with_name("episodes-v3.csv")
+                    path = path.with_name("episodes-stats.csv")
         existing = path.exists() and path.stat().st_size > 0
         if existing:
             with path.open(encoding="utf-8", newline="") as previous:
@@ -30,6 +30,7 @@ class Episodes(BaseCallback):
         self.writer = csv.writer(self.file)
         if not existing:
             self.writer.writerow(self.fields)
+        self.on_episode = on_episode
         self.reward = 0
         self.last_reward = 0
 
@@ -41,8 +42,13 @@ class Episodes(BaseCallback):
             row.extend(info.get(key, "") for key in self.fields[5:])
             if info.get("episode_reward") is not None:
                 row[self.fields.index("episode_reward")] = self.reward
+            import uuid
+            row[self.fields.index("episode_id")] = uuid.uuid4().hex
+            row[self.fields.index("model_steps")] = self.num_timesteps
             self.writer.writerow(row)
             self.file.flush()
+            if self.on_episode:
+                self.on_episode(dict(zip(self.fields, row)))
             self.last_reward = self.reward
             print("Boss episode:", row, flush=True)
             self.reward = 0

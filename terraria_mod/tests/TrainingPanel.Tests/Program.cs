@@ -175,8 +175,8 @@ var environmentIntent = environmentQueue.Take();
 Check(environmentIntent.TimeOfDay == "night" && environmentIntent.Weather == "rain", "queued branch captures independent environment choices");
 Check(new PanelIntent("resume", "old").TimeOfDay == null && new PanelIntent("resume", "old").Weather == null, "resume leaves environment to archive");
 Check(TrainingPanelLogic.ServiceBlock(4,"current").Contains("仓库"), "old service explains repository upgrade");
-Check(TrainingPanelLogic.ServiceBlock(7,"current").Contains("Mod"), "new service explains mod upgrade");
-Check(TrainingPanelLogic.ServiceBlock(6,"current") == null, "matching service allows training");
+Check(TrainingPanelLogic.ServiceBlock(8,"current").Contains("Mod"), "new service explains mod upgrade");
+Check(TrainingPanelLogic.ServiceBlock(7,"current") == null, "matching service allows training");
 Check(TrainingPanelLogic.ServiceBlock(5,"save_failed") != null, "update failure blocks new training");
 var gate = new ServiceRecoveryGate(); var now = DateTime.UtcNow;
 Check(!gate.TryBegin(now,false,true,false), "hidden panel does not recover service");
@@ -187,5 +187,49 @@ Check(gate.TryBegin(now.AddMinutes(1),true,true,false) && gate.TryBegin(now.AddM
 Check(!gate.TryBegin(now.AddMinutes(3),true,true,false), "three failures stop automatic attempts");
 gate.TryBegin(now.AddMinutes(4),true,false,false); gate.TryBegin(now.AddMinutes(5),true,false,false);
 Check(gate.TryBegin(now.AddMinutes(6),true,true,false), "stable service restores recovery budget");
+foreach (var end in new[] {"stopped","paused","completed","error"})
+    Check(TrainingPanelLogic.StatusActionKind(true,end,false)=="evaluation_config", "evaluation terminal never resumes PPO: " + end);
+Check(TrainingPanelLogic.StatusActionKind(false,"stopped",false)=="resume", "training still resumes");
+Check(TrainingPanelLogic.StatusActionKind(true,"running",false)=="stop", "evaluation stops");
+Check(TrainingPanelLogic.StatusActionKind(true,"saving",true)=="wait", "evaluation waits for cleanup");
+// Python 端到端测试传入真实服务 JSON；执行面板实际使用的解析与图表筛选代码。
+if (args.Length > 0 && args[0] != "--axis") {
+    using var wire = JsonDocument.Parse(System.IO.File.ReadAllText(args[0]));
+    var presentation = new LiveRewardTrend();
+    foreach (var sample in wire.RootElement.EnumerateArray()) {
+        presentation.Apply(sample.GetProperty("response"));
+        var points=TrainingPanelLogic.ChartPoints(presentation.Points);
+        var expected=sample.GetProperty("expected").EnumerateArray().ToArray();
+        Check(points.Length==expected.Length,"wire points reach chart: " + points.Length);
+        Check(presentation.Label.Contains("评估回合序号"),"wire axis uses evaluation episodes");
+        for(int i=0;i<Math.Min(points.Length,expected.Length);i++)
+            foreach(var field in new[]{"steps","reward","average"})
+                Check(TrainingPanelLogic.Number(points[i],field)==expected[i].GetProperty(field).GetDouble(),"wire chart " + field + " at " + i);
+    }
+}
+var liveTrend = new LiveRewardTrend();
+liveTrend.Apply(Row("""{"mode":"evaluation","trend":[{"steps":1,"reward":-2,"average":-2}]}"""));
+Check(TrainingPanelLogic.ChartPoints(liveTrend.Points).Length==1,"first evaluation episode reaches chart");
+Check(!liveTrend.Apply(Row("""{"mode":"evaluation","state":"stopped"}""")) && liveTrend.Points.GetArrayLength()==1,"stop without replacement keeps curve");
+liveTrend.Apply(Row("""{"mode":"evaluation","trend":[]}"""));
+Check(liveTrend.Points.GetArrayLength()==0,"new evaluation explicitly clears prior curve");
+liveTrend.Apply(Row("""{"mode":"training","trend":[{"steps":1035,"reward":2,"average":2}]}"""));
+Check(TrainingPanelLogic.Number(TrainingPanelLogic.ChartPoints(liveTrend.Points)[0],"steps")==1035 && liveTrend.Label.Contains("累计训练步数"),"training trend keeps model step axis");
+if(args.Length>1 && args[0]=="--axis") {
+    using var fixtures=JsonDocument.Parse(System.IO.File.ReadAllText(args[1]));
+    var results=new List<object>();
+    foreach(var item in fixtures.RootElement.EnumerateArray()) {
+        var axis=ChartAxis.Create(item.GetProperty("values").EnumerateArray().Select(v=>v.GetDouble()),item.GetProperty("pixels").GetDouble(),item.GetProperty("integer").GetBoolean(),item.GetProperty("unit").GetString());
+        results.Add(new{lower=axis.Lower,upper=axis.Upper,step=axis.Step,ticks=axis.Ticks,labels=axis.Labels,positions=axis.Ticks.Select(axis.Position).ToArray()});
+    }
+    Console.WriteLine("AXIS_JSON:"+JsonSerializer.Serialize(results));
+}
+var threeRounds=ChartAxis.Create(new[]{1d,2,3},320,integer:true);
+Check(threeRounds.Ticks.SequenceEqual(new[]{1d,2,3}) && threeRounds.Labels.SequenceEqual(new[]{"1","2","3"}),"three rounds have unique actual integer ticks");
+Check(threeRounds.Position(2)==.5,"middle round label and point share coordinate");
+Check(ChartAxis.Create(new[]{1d},320,integer:true).Position(1)==.5,"single point centered without fake fractional labels");
+Check(ChartAxis.Create(new[]{.2,.8},180,unit:"percent").Labels.All(s=>s.EndsWith("%")),"percentage axes label scaled units");
+Check(ChartAxis.Create(new[]{1d,3},180,unit:"seconds").Labels.All(s=>s.EndsWith(" s")),"duration axes label seconds");
+Check(ChartAxis.Markers(3,320) && !ChartAxis.Markers(400,320),"marker density adapts to plot width");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

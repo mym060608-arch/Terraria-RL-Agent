@@ -2,7 +2,7 @@
 import hashlib
 from pathlib import Path
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 UPDATE_EXIT_CODE = 75  # Task Scheduler RestartOnFailure, delayed and bounded.
 BUSY = {'connecting', 'awaiting_authorization', 'running', 'waiting_game', 'saving'}
 
@@ -13,13 +13,14 @@ def source_version(root):
     for required in ('training/service.py', 'training/archives.py', 'rl_agent/boss_env.py'):
         if not (root / required).is_file():
             raise ValueError('incomplete_local_repository: ' + required)
-    for folder in ('training', 'rl_agent'):
+    for folder in ('training', 'rl_agent', 'evaluation'):
         for path in sorted((root / folder).rglob('*.py')):
             if 'tests' in path.parts or '__pycache__' in path.parts:
                 continue
             raw = path.read_bytes()
             compile(raw, str(path), 'exec')  # Validate syntax only; never execute updated code here.
             code.update(path.relative_to(root).as_posix().encode() + b'\0' + raw)
+        if folder == 'evaluation': continue
         dependencies.update(folder.encode() + b'\0' + (root / folder / 'requirements.txt').read_bytes())
     return code.hexdigest(), dependencies.hexdigest()
 

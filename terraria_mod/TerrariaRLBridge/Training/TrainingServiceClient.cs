@@ -13,7 +13,7 @@ public static class TrainingServiceClient
     // 请求超时只属于单次 TCP 操作；不取消独立的任务恢复/服务启动等待。
     public static Task<JsonElement> Request(object payload, int port = 7779, int? timeoutMs = null) => Task.Run(async () => {
         string command = JsonSerializer.SerializeToElement(payload).GetProperty("command").GetString();
-        int limit = timeoutMs ?? (command is "archives" or "resume" or "branch" ? 30000 : 2000);
+        int limit = timeoutMs ?? (command is "archives" or "resume" or "branch" or "evaluate" or "statistics" or "export" ? 30000 : 2000);
         string stage = "connect";
         using var deadline = new CancellationTokenSource(limit);
         using var client = new TcpClient();

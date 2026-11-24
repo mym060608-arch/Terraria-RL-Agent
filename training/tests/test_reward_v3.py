@@ -70,7 +70,7 @@ class RewardV3Tests(unittest.TestCase):
             callback.locals = dict(rewards=[reward],dones=[True],infos=[info])
             callback._on_step(); callback.file.close()
             self.assertEqual((folder/'episodes.csv').read_bytes(), old)
-            with (folder/'episodes-v3.csv').open() as stream:
+            with (folder/'episodes-stats.csv').open() as stream:
                 row = next(csv.DictReader(stream))
             self.assertAlmostEqual(float(row['reward']), sum(float(row[k]) for k in ('boss_damage_reward','player_hurt_penalty','terminal_reward','step_penalty')))
             self.assertEqual(row['boss_initial_life'], '600')

@@ -40,7 +40,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private readonly PanelIntentQueue intents = new();
     private DateTime noticeUntil;
     private void Notice(string text) { message=text; noticeUntil=DateTime.UtcNow.AddSeconds(8); }
-    private void ShowTab(UIElement tab) { TrainingTextInput.Active?.Blur(); newTab.Remove(); archiveTab.Remove(); statusTab.Remove(); detailTab?.Remove(); renameTab?.Remove(); content.Append(tab); }
+    private void ShowTab(UIElement tab) { TrainingTextInput.Active?.Blur(); newTab.Remove(); archiveTab.Remove(); statusTab.Remove(); detailTab?.Remove(); renameTab?.Remove(); analyticsTab?.Remove(); content.Append(tab); }
     private UIElement content;
     private Task<JsonElement> pending;
     private DateTime nextPoll;
@@ -117,20 +117,21 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private void QueueStart(string command, string id=null, bool current=false, string name=null) {
         string reason=StartReason(command,id,current);
         if(reason!=null) { Notice(reason); return; }
-        var budgetInput = command == "branch" ? branchSteps : stepInput;
+        var budgetInput = command is "branch" or "evaluate" ? branchSteps : stepInput;
         if(!TrainingPanelLogic.TrySteps(budgetInput.Value, out int steps)) { Notice("新增步数须为 1 至 10000000 的整数"); return; }
-        string checkpoint = command == "branch" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
+        if(command == "evaluate" && steps > 10000) { Notice("评估回合数须为 1 至 10000"); return; }
+        string checkpoint = command is "branch" or "evaluate" ? TrainingPanelLogic.Text(checkpoints[checkpointIndex], "key") : "last.zip";
         int? hp = null;
         if (command != "resume") {
-            if (!int.TryParse((command == "branch" ? branchHpInput : hpInput).Value, out int value) || value < 1 || value > 100)
+            if (!int.TryParse((command is "branch" or "evaluate" ? branchHpInput : hpInput).Value, out int value) || value < 1 || value > 100)
             { Notice("Boss 初始血量须为 1–100 的整数百分比"); return; }
             hp = value;
         }
-        string rewardVersion = command == "branch" ? branchReward : command == "new" ? newReward : null;
+        string rewardVersion = command is "branch" or "evaluate" ? branchReward : command == "new" ? newReward : null;
         if(rewardVersion == "boss-v2" && !rewardV2Available) { Notice("奖励 V2 需要重启新版训练服务，连接后再试"); return; }
         if(!environmentAvailable) { Notice("请重启新版 Python 训练服务以支持时间和天气配置"); return; }
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command == "branch" ? branchTime : timeOfDay, command == "resume" ? null : command == "branch" ? branchWeather : weather, hp))) { Notice("已有操作排队"); return; }
-        TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : "新建训练"));
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command is "branch" or "evaluate" ? branchTime : timeOfDay, command == "resume" ? null : command is "branch" or "evaluate" ? branchWeather : weather, hp))) { Notice("已有操作排队"); return; }
+        TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : command=="evaluate" ? "模型评估" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
         if(BusyReason()!=null) { Notice(BusyReason()); return false; }
@@ -140,7 +141,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather,intent.BossInitialHpPercent);
+        if(intent.Command is "new" or "resume" or "branch" or "evaluate") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather,intent.BossInitialHpPercent);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -186,7 +187,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null, int? hpPercent = null)
     {
         pendingCommand = command;
-        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, boss_initial_hp_percent = hpPercent, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
+        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, evaluation_episodes = steps, deterministic = evaluationDeterministic, boss_initial_hp_percent = hpPercent, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = command == "evaluate" ? evaluationLoadout : loadoutId, boss_id = "king_slime" });
     }
     private void UpdatePanelKeybind()
     {
@@ -245,6 +246,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     if (!string.IsNullOrEmpty(updateReason)) serviceInfo += " · " + updateReason;
                     else if (serviceBlock != null) serviceInfo += " · " + serviceBlock;
                 }
+                ReceiveAnalytics(data);
                 if (data.TryGetProperty("archives", out var list)) {
                     archives.Clear(); archives.AddRange(list.EnumerateArray().Select(a => a.Clone()));
                     listDirty=true;
@@ -278,7 +280,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                     Restore();
                 }
                 if (data.TryGetProperty("steps", out var count))
-                    statusText.SetText($"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n{Fit(serviceInfo, contentW, .85f)}\n{TrainingPanelLogic.StateName(status)}\n本次新增 {count}/{TrainingPanelLogic.Text(data,"additional_steps")} · 累计目标 {TrainingPanelLogic.Text(data,"target_steps")}\nBoss 初始 HP：{HealthStatus()}\n   回合 {data.GetProperty("episodes")}   胜利 {data.GetProperty("wins")}   奖励 {data.GetProperty("reward")}");
+                    SetWrapped(statusText,$"当前档案：{(data.TryGetProperty("archive_name", out var an) ? an.GetString() : "无")}\n{Fit(serviceInfo, contentW, .85f)}\n{(evaluationMode && status == "running" ? "独立评估中" : TrainingPanelLogic.StateName(status))}\n{(evaluationMode ? "仅推理 · 模型步数 " + TrainingPanelLogic.Text(data,"model_steps") : "本次新增 " + count + "/" + TrainingPanelLogic.Text(data,"additional_steps") + " · 累计目标 " + TrainingPanelLogic.Text(data,"target_steps"))}\nBoss 初始 HP：{HealthStatus()}\n   {(evaluationMode ? "独立评估回合 " + TrainingPanelLogic.Text(data,"episodes") + "/" + TrainingPanelLogic.Text(data,"evaluation_episodes") : "累计步数 " + TrainingPanelLogic.Text(data,"model_steps"))}",.85f);
                 if (owned && !authorized && status == "awaiting_authorization") {
                     var bridge = ModContent.GetInstance<BridgeSystem>();
                     bridge.Actions.Enable();
@@ -300,7 +302,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
                 intents.Clear();
                 if(pendingCommand=="favorite") RevertFavorite(lastFavoriteId);
                 serviceBlock = "服务未连接，请查看训练状态页";
-                statusText.SetText("Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f));
+                SetWrapped(statusText,"Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f),.85f);
                 Mod.Logger.Warn($"[TrainingService] request_failed command={pendingCommand} starting={starting} " + ex);
                 if (owned) {
                     ModContent.GetInstance<BossArenaSystem>().Stop("service_unavailable");
@@ -325,7 +327,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             }
             recovery = null;
             if (status == "offline") {
-                statusText.SetText("Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f));
+                SetWrapped(statusText,"Python 服务未连接\n" + Fit(serviceInfo,contentW,.85f),.85f);
                 nextPoll = DateTime.MinValue; // 任务启动返回后立即重试，而不是等待旧轮询期限。
             }
         }
@@ -340,7 +342,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             Mod.Logger.Info("[TrainingService] recovery_begin");
             recovery = TrainingServiceRecovery.Ensure();
         }
-        if (owned && authorized && queuedStop == null && pendingCommand is not ("stop" or "pause") && !ModContent.GetInstance<BossArenaSystem>().Active)
+        if (owned && authorized && LiveTraining && queuedStop == null && pendingCommand is not ("stop" or "pause") && !ModContent.GetInstance<BossArenaSystem>().Active)
             Halt("stop", "arena_" + ModContent.GetInstance<BossArenaSystem>().Episode.Result);
         if (pending == null && queuedStop != null) { Send(queuedStop, queuedReason); queuedStop = queuedReason = null; }
         else if (!Main.gameMenu && pending == null && intents.Pending != null) ExecuteIntent(intents.Take());
