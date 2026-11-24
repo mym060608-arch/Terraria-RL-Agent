@@ -25,6 +25,8 @@ namespace TerrariaRLBridge.Training;
 public sealed partial class TrainingPanelSystem : ModSystem
 {
     private ModKeybind key;
+    private const string PanelKeyName = "TerrariaRLBridge/TrainingPanel";
+    private bool? panelInputReady;
     private UserInterface ui;
     private UIState state;
     private UIText statusText, settingsText, messageText, archiveText;
@@ -66,6 +68,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
     public override void Load()
     {
         if (Main.dedServ) return;
+        panelInputReady = null;
         key = KeybindLoader.RegisterKeybind(Mod, "TrainingPanel", Keys.P);
         Players.RLControlPlayer.BackgroundPermission = () => BackgroundAllowed;
         IL_Main.DoUpdate += AllowBackground;
@@ -173,13 +176,28 @@ public sealed partial class TrainingPanelSystem : ModSystem
         pendingCommand = command;
         pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = loadoutId, boss_id = "king_slime" });
     }
+    private void UpdatePanelKeybind()
+    {
+        if (key == null || Main.gameMenu) return;
+        bool ready = TrainingKeyDefaults.CanRead(Main.gameMenu, PlayerInput.Triggers.JustPressed.KeyStatus, PanelKeyName);
+        if (panelInputReady != ready) {
+            panelInputReady = ready;
+            Mod.Logger.Info("[TrainingKeybind] " + (ready ? "native_triggers_ready" : "waiting_for_native_triggers"));
+        }
+        if (!ready) return;
+        // 只在原生输入就绪后补缺省值；不触碰已有自定义键或本次会话的解绑。
+        foreach (var profile in PlayerInput.Profiles.Values)
+            if (keyDefaults.Apply(profile.InputModes[InputMode.Keyboard].KeyStatus, PanelKeyName))
+                Mod.Logger.Info("[TrainingKeybind] initialized_missing_panel_binding=P");
+        if (TrainingTextInput.Active == null && key.JustPressed) {
+            visible = !visible;
+            if (visible) nextPoll = DateTime.MinValue;
+        }
+    }
+
     public override void PostUpdateInput()
     {
         if (Main.dedServ || ui == null) return;
-        // 此处已在 PlayerInput.UpdateInput/ReInitialize 之后；不改有效自定义键。
-        foreach (var profile in PlayerInput.Profiles.Values)
-            if (keyDefaults.Apply(profile.InputModes[InputMode.Keyboard].KeyStatus, "TerrariaRLBridge/TrainingPanel"))
-                Mod.Logger.Info("[TrainingControl] initialized_missing_panel_binding=P");
         if (owned) {
             double gap = lastInput == 0 ? 0 : Stopwatch.GetElapsedTime(lastInput).TotalSeconds;
             var graphics = Main.instance.GraphicsDevice;
@@ -192,8 +210,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         }
         lastInput = Stopwatch.GetTimestamp();
         TrainingTextInput.BlockGameInput();
-        if (key.JustPressed && !Main.gameMenu && TrainingTextInput.Active==null) { visible = !visible; if (visible) nextPoll = DateTime.MinValue; }
-        if (TerrariaRLBridge.StopAutoMove?.JustPressed == true && owned) Halt("stop", "emergency_stop");
+        UpdatePanelKeybind();
+        if (owned && TrainingKeyDefaults.CanRead(Main.gameMenu, PlayerInput.Triggers.JustPressed.KeyStatus,
+                "TerrariaRLBridge/StopAutoMove") && TerrariaRLBridge.StopAutoMove?.JustPressed == true)
+            Halt("stop", "emergency_stop");
         if (pending?.IsCompleted == true) {
             try {
                 var data = pending.GetAwaiter().GetResult();

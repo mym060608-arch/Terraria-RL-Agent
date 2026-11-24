@@ -7,6 +7,23 @@ using Keys = TerrariaRLBridge.TerrariaRLBridge;
 int count=0;
 void Check(bool ok, string name) { if (!ok) throw new Exception(name); Console.WriteLine("PASS " + name); count++; }
 string Field(object o,string key) => JsonSerializer.SerializeToElement(o).GetProperty(key).ToString();
+// 模拟 ModKeybind.JustPressed 的真实索引访问；菜单/重载帧必须先通过同一读取门控。
+const string pendingKey = "TerrariaRLBridge/TrainingPanel";
+var pendingTriggers = new Dictionary<string, bool>();
+bool ReadPress(bool menu) => TerrariaRLBridge.Training.TrainingKeyDefaults.CanRead(menu, pendingTriggers, pendingKey)
+    && pendingTriggers[pendingKey];
+Check(!ReadPress(true), "menu reload frame must not read uninitialized ModKeybind.JustPressed");
+Check(!ReadPress(false), "world entry waits for native trigger initialization without throwing");
+pendingTriggers[pendingKey] = false;
+Check(!ReadPress(false), "initialized released key does not toggle panel");
+pendingTriggers[pendingKey] = true;
+Check(ReadPress(false), "initialized press toggles panel");
+Check(!ReadPress(true), "menu never consumes panel hotkey even when trigger is ready");
+pendingTriggers.Clear();
+Check(!ReadPress(false), "mod reload missing trigger is deferred again");
+pendingTriggers[pendingKey] = true;
+Check(ReadPress(false), "native reinitialization restores normal reading");
+
 double now=0;
 var defaults = new TerrariaRLBridge.Training.TrainingKeyDefaults();
 const string panelKey = "TerrariaRLBridge/TrainingPanel";
