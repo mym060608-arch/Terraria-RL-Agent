@@ -41,7 +41,7 @@ def axis(values, pixels, *, integer=False, unit='', measure=None):
     lo,hi=min(values),max(values)
     if integer and any(v!=int(v) for v in values): raise ValueError('integer_axis_requires_integer_data')
     measure=measure or (lambda text: len(text)*7)
-    capacity=max(2,min(12,math.floor(max(1,pixels)/(60 if integer else 36))+1))
+    capacity=max(2,min(12,math.floor(max(1,pixels)/(60 if integer else 24))+1))
     if integer and lo==hi:
         return Axis(lo-.5,hi+.5,1,(lo,),(label(lo,1),))
     if not integer:
@@ -49,12 +49,15 @@ def axis(values, pixels, *, integer=False, unit='', measure=None):
         lo-=pad;hi+=pad
     step=nice((hi-lo)/(capacity-1))
     if integer: step=max(1,step)
+    if not integer:
+        edge=nice((hi-lo)/20)
+        lo=math.floor(lo/edge)*edge;hi=math.ceil(hi/edge)*edge
     for _ in range(40):
-        first=math.ceil(lo/step-1e-10) if integer else math.floor(lo/step)
-        last=math.floor(hi/step+1e-10) if integer else math.ceil(hi/step)
+        first=math.ceil(lo/step-1e-10)
+        last=math.floor(hi/step+1e-10)
         ticks=tuple(i*step for i in range(first,last+1))
         if not ticks: ticks=(min(values),)
-        lower,upper=(lo,hi) if integer else (first*step,last*step)
+        lower,upper=lo,hi
         compact=integer and max(abs(lo),abs(hi))>=10000 and step>=1000
         labels=tuple(label(t,step,unit,compact) for t in ticks)
         crowded=len(ticks)>capacity

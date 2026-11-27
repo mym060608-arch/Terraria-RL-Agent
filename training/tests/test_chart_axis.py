@@ -37,6 +37,12 @@ class AxisTests(unittest.TestCase):
         self.assertTrue(markers(1,100));self.assertTrue(markers(3,320));self.assertFalse(markers(400,320))
         self.assertLess(len(axis([0,10000],140,integer=True).ticks),len(axis([0,10000],1400,integer=True).ticks))
 
+    def test_short_reward_plot_stays_close_to_real_values(self):
+        result=axis([-.3,0,-3.6,9.96],104)
+        self.assertLessEqual(result.lower,-3.6)
+        self.assertGreaterEqual(result.upper,9.96)
+        self.assertLess(result.upper-result.lower,20)
+
     def test_python_csharp_axes_match(self):
         project=Path(__file__).resolve().parents[2]
         consumer=project/'terraria_mod/tests/TrainingPanel.Tests/bin/Debug/net8.0/TrainingPanel.Tests.dll'

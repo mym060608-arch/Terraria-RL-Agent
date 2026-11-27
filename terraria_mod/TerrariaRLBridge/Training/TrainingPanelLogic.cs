@@ -8,7 +8,7 @@ namespace TerrariaRLBridge.Training;
 // 与 UI 共用的状态判断和列表查询；不依赖游戏、不读取模型。
 public static class TrainingPanelLogic
 {
-    // 图表和无游戏测试共用同一解析入口；steps 是绘图坐标，评估时为回合序号。
+    // 图表和无游戏测试共用同一解析入口；steps 是绘图坐标，实时曲线使用回合序号。
     public static JsonElement[] ChartPoints(JsonElement data) => data.ValueKind == JsonValueKind.Array
         ? data.EnumerateArray().Where(p => Number(p,"steps").HasValue).ToArray() : Array.Empty<JsonElement>();
     public static string StatusActionKind(bool evaluation, string state, bool saving) =>
@@ -203,11 +203,11 @@ public sealed class ServiceStartupWait
 public sealed class LiveRewardTrend
 {
     public JsonElement Points { get; private set; }
-    public string Label { get; private set; } = "奖励 · 累计训练步数";
+    public string Label { get; private set; } = "奖励 · 训练回合序号";
     public bool Apply(JsonElement response) {
         if (!response.TryGetProperty("trend",out var trend) || trend.ValueKind != JsonValueKind.Array) return false;
         Points=trend.Clone();
-        Label=TrainingPanelLogic.Text(response,"mode")=="evaluation" ? "奖励 · 评估回合序号" : "奖励 · 累计训练步数";
+        Label=TrainingPanelLogic.Text(response,"mode")=="evaluation" ? "奖励 · 评估回合序号" : "奖励 · 训练回合序号";
         return true;
     }
 }

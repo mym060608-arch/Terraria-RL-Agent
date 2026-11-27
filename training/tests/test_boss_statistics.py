@@ -25,6 +25,17 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(stats.summary()['episodes'],1002)
         self.assertIsNone(normalize(dict(result='user_stop',reward=1)))
 
+    def test_live_training_round_axis_preserves_historical_steps(self):
+        rows=[self.row(model_steps=step) for step in (93,186,245,323)]
+        stats=Statistics(rows)
+        self.assertEqual([p['steps'] for p in stats.points],[1,2,3,4])
+        self.assertEqual([p['model_steps'] for p in stats.points],[93,186,245,323])
+        self.assertEqual([p['steps'] for p in chart(rows)['points']],[93,186,245,323])
+        for i in range(400):stats.add(self.row(model_steps=400+i))
+        self.assertEqual(len(stats.points),400)
+        self.assertEqual(stats.points[0]['steps'],5)
+        self.assertEqual(stats.points[-1]['steps'],404)
+
     def test_legacy_cross_file_and_session_identity(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)

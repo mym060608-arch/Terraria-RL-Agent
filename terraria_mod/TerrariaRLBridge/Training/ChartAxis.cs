@@ -35,17 +35,18 @@ public sealed record ChartAxis(double Lower,double Upper,double Step,double[] Ti
         if(integer && values.Any(v=>v!=Math.Truncate(v)))throw new ArgumentException("integer_axis_requires_integer_data");
         double lo=values.Min(),hi=values.Max();
         measure??=text=>text.Length*7;
-        int capacity=Math.Clamp((int)Math.Floor(Math.Max(1,pixels)/(integer?60:36))+1,2,12);
+        int capacity=Math.Clamp((int)Math.Floor(Math.Max(1,pixels)/(integer?60:24))+1,2,12);
         if(integer && lo==hi)return new(lo-.5,hi+.5,1,new[]{lo},new[]{Label(lo,1)});
         if(!integer){double pad=hi>lo?(hi-lo)*.05:lo!=0?Math.Abs(lo)*.05:1;lo-=pad;hi+=pad;}
         double step=Nice((hi-lo)/(capacity-1));if(integer)step=Math.Max(1,step);
+        if(!integer){double edge=Nice((hi-lo)/20);lo=Math.Floor(lo/edge)*edge;hi=Math.Ceiling(hi/edge)*edge;}
         for(int attempt=0;attempt<40;attempt++) {
-            double first=integer?Math.Ceiling(lo/step-1e-10):Math.Floor(lo/step);
-            double last=integer?Math.Floor(hi/step+1e-10):Math.Ceiling(hi/step);
+            double first=Math.Ceiling(lo/step-1e-10);
+            double last=Math.Floor(hi/step+1e-10);
             var ticks=new List<double>();
             for(int i=0;i<=last-first;i++)ticks.Add((first+i)*step);
             if(ticks.Count==0)ticks.Add(values.Min());
-            double lower=integer?lo:first*step,upper=integer?hi:last*step;
+            double lower=lo,upper=hi;
             bool compact=integer && Math.Max(Math.Abs(lo),Math.Abs(hi))>=10000 && step>=1000;
             var labels=ticks.Select(t=>Label(t,step,unit,compact)).ToArray();
             bool crowded=ticks.Count>capacity;

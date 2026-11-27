@@ -76,7 +76,7 @@ class Statistics:
             if row.get(key) is not None:
                 self.sums[key] += row[key]
                 self.samples[key] += 1
-        self.points.append(dict(steps=sum(self.counts.values()) if self.evaluation else row.get('model_steps'), reward=row['reward'], average=mean(list(self.recent)[-10:], 'reward')['value']))
+        self.points.append(dict(steps=sum(self.counts.values()), model_steps=row.get('model_steps'), reward=row['reward'], average=mean(list(self.recent)[-10:], 'reward')['value']))
 
     def summary(self):
         total = sum(self.counts.values())

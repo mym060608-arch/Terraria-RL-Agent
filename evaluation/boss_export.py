@@ -61,6 +61,7 @@ def export(root, name, rows, metric, window, kind, evaluation=False):
                     if show_markers and (last_marker is None or (xy[0]-last_marker[0])**2+(xy[1]-last_marker[1])**2>=64):
                         draw.ellipse((xy[0]-3,xy[1]-3,xy[0]+3,xy[1]+3),fill=color);last_marker=xy
                     previous=xy
+                draw.line((135+index*650,125,168+index*650,125),fill=color,width=3)
                 draw.text((180+index*650,110),{'reward':'平均奖励','raw_reward':'单回合奖励','win':'胜率','boss_ratio':'Boss伤害比例','player_ratio':'玩家损血比例','survival_seconds':'存活时间（秒）','kill_seconds':'击杀耗时（秒）'}[key],font=font,fill=color)
         else: draw.text((300,400),'-- 无可绘制的累计步数记录',font=font,fill='black')
         im.save(target)

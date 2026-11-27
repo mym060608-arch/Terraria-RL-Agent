@@ -200,9 +200,23 @@ public sealed class StatsChart : UIElement
         Line(new Vector2(left,top),new Vector2(left,top+h),Color.LightGray);
         Line(new Vector2(left,top+h),new Vector2(left+w,top+h),Color.LightGray);
         bool markers=ChartAxis.Markers(points.Length,w);
+        var annotations=new List<(string Text,Rectangle Box,Color Color)>();
+        void Annotate(double value,Vector2 point,Color color,int series) {
+            string text=ChartAxis.Label(value,Math.Min(.01,yAxis.Step/10),unit);
+            int tw=(int)Math.Ceiling(MeasureLabel(text))+6,th=20;
+            int x=(int)Math.Clamp(point.X-tw/2,left,Math.Max(left,left+w-tw));
+            foreach(int offset in series==0?new[]{-25,8,-47,30}:new[]{8,-25,30,-47}) {
+                var box=new Rectangle(x,(int)Math.Clamp(point.Y+offset,top,Math.Max(top,top+h-th)),tw,th);
+                if(box.Intersects(new Rectangle((int)point.X-4,(int)point.Y-4,9,9)) || annotations.Any(a=>a.Box.Intersects(box)))continue;
+                annotations.Add((text,box,color));break;
+            }
+        }
         for(int k=0;k<keys.Length;k++) {
             Color color=k==0?Color.CornflowerBlue:Color.Orange;Vector2? previous=null,lastMarker=null;
-            Text(Legend(keys[k]),d.X+8+k*(d.Width-16)/2,d.Y+28,(d.Width-16)/2-6,color);
+            float legendX=d.X+8+k*(d.Width-16)/2;
+            Line(new Vector2(legendX,d.Y+36),new Vector2(legendX+28,d.Y+36),color,2);
+            Fill(new Rectangle((int)legendX+12,(int)d.Y+34,5,5),color);
+            Text(Legend(keys[k]),legendX+36,d.Y+28,(d.Width-16)/2-42,color);
             foreach(var point in points) {
                 var value=TrainingPanelLogic.Number(point,keys[k]);if(!value.HasValue){previous=null;continue;}
                 var xy=new Vector2(left+(float)Math.Clamp(xAxis.Position(TrainingPanelLogic.Number(point,"steps").Value),0,1)*w,
@@ -211,8 +225,14 @@ public sealed class StatsChart : UIElement
                 if(markers && (lastMarker==null || Vector2.Distance(lastMarker.Value,xy)>=8)) {
                     Fill(new Rectangle((int)xy.X-2,(int)xy.Y-2,5,5),color);lastMarker=xy;
                 }
+                if(points.Length<=10 || (IsMouseHovering && Vector2.Distance(Main.MouseScreen,xy)<10))
+                    Annotate(value.Value,xy,color,k);
                 previous=xy;
             }
+        }
+        foreach(var a in annotations) {
+            Fill(a.Box,new Color(22,29,46)*.9f);
+            Text(a.Text,a.Box.X+3,a.Box.Y+1,a.Box.Width-6,a.Color);
         }
     }
 }

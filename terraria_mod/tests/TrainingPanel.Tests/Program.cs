@@ -213,8 +213,8 @@ Check(TrainingPanelLogic.ChartPoints(liveTrend.Points).Length==1,"first evaluati
 Check(!liveTrend.Apply(Row("""{"mode":"evaluation","state":"stopped"}""")) && liveTrend.Points.GetArrayLength()==1,"stop without replacement keeps curve");
 liveTrend.Apply(Row("""{"mode":"evaluation","trend":[]}"""));
 Check(liveTrend.Points.GetArrayLength()==0,"new evaluation explicitly clears prior curve");
-liveTrend.Apply(Row("""{"mode":"training","trend":[{"steps":1035,"reward":2,"average":2}]}"""));
-Check(TrainingPanelLogic.Number(TrainingPanelLogic.ChartPoints(liveTrend.Points)[0],"steps")==1035 && liveTrend.Label.Contains("累计训练步数"),"training trend keeps model step axis");
+liveTrend.Apply(Row("""{"mode":"training","trend":[{"steps":1,"model_steps":1035,"reward":2,"average":2}]}"""));
+Check(TrainingPanelLogic.Number(TrainingPanelLogic.ChartPoints(liveTrend.Points)[0],"steps")==1 && liveTrend.Label.Contains("训练回合序号"),"live training trend uses battle ordinal");
 if(args.Length>1 && args[0]=="--axis") {
     using var fixtures=JsonDocument.Parse(System.IO.File.ReadAllText(args[1]));
     var results=new List<object>();
@@ -231,5 +231,7 @@ Check(ChartAxis.Create(new[]{1d},320,integer:true).Position(1)==.5,"single point
 Check(ChartAxis.Create(new[]{.2,.8},180,unit:"percent").Labels.All(s=>s.EndsWith("%")),"percentage axes label scaled units");
 Check(ChartAxis.Create(new[]{1d,3},180,unit:"seconds").Labels.All(s=>s.EndsWith(" s")),"duration axes label seconds");
 Check(ChartAxis.Markers(3,320) && !ChartAxis.Markers(400,320),"marker density adapts to plot width");
+var tightRewards=ChartAxis.Create(new[]{-.3,0,-3.6,9.96},104);
+Check(tightRewards.Lower<=-3.6 && tightRewards.Upper>=9.96 && tightRewards.Upper-tightRewards.Lower<20,"short reward plot avoids inflated -20..20 bounds");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;
