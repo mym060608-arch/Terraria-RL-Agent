@@ -48,8 +48,15 @@ def environment(time_of_day="day", weather="clear"):
     return dict(time_of_day=time_of_day, weather=weather)
 
 
+def round_seconds(value):
+    if type(value) is not int or not 10 <= value <= 600:
+        raise ValueError("invalid_round_seconds_10_to_600")
+    return value
+
+
 def config(seconds=30, preset="musket", boss="king_slime", reward_version="boss-v3",
            time_of_day="day", weather="clear", boss_initial_hp_percent=100):
+    round_seconds(seconds)
     health_percent(boss_initial_hp_percent)
     if boss != "king_slime":
         raise ValueError("boss_unavailable")

@@ -21,6 +21,8 @@ public sealed partial class TrainingPanelSystem
     private UIText title, newTitle, pageText, filterText, detailTitle, bossLabel, statusHint, newHint;
     private TrainingTextInput renameInput, stepInput, branchSteps;
     private UIElement branchOptions;
+    private TrainingTextInput secondsInput, branchSecondsInput;
+    private UIText secondsLabel, branchSecondsLabel;
     private TrainingButton checkpointButton;
     private TrainingButton branchRewardButton, timeButton, weatherButton, branchTimeButton, branchWeatherButton;
     private string SettingsReason() => BusyReason() ?? (intents.Pending != null ? "请求已排队" : null);
@@ -99,7 +101,9 @@ public sealed partial class TrainingPanelSystem
         addThousand = Button(newTab, "+1000", () => AddSteps(1000));
         addTenThousand = Button(newTab, "+10000", () => AddSteps(10000));
         addFiftyThousand = Button(newTab, "+50000", () => AddSteps(50000));
-        roundButton = Button(newTab, "回合 10/20/30/60 秒", () => seconds = seconds == 10 ? 20 : seconds == 20 ? 30 : seconds == 30 ? 60 : 10);
+        secondsLabel = Label(newTab,new UIText("回合时限（秒，10–600）",.75f));
+        secondsInput = Input(newTab,"10–600 整数秒"); secondsInput.SetValue("30");
+        roundButton = Button(newTab, "快捷 10/20/30/60", () => secondsInput.SetValue(secondsInput.Value switch { "10"=>"20", "20"=>"30", "30"=>"60", _=>"10" }));
         timeButton = Button(newTab, "", () => timeOfDay = timeOfDay == "day" ? "night" : "day", SettingsReason);
         hpLabel = Label(newTab, new UIText("Boss 初始血量（%）", .75f));
         hpInput = Input(newTab, "1–100"); hpInput.SetValue("100");
@@ -160,6 +164,8 @@ public sealed partial class TrainingPanelSystem
         branchHpLabel = Label(branchOptions, new UIText("Boss 初始血量（%）", .75f));
         branchHpInput = Input(branchOptions, "1–100");
         branchHpPresetButton = Button(branchOptions, "快捷 30 / 60 / 100%", () => NextHp(branchHpInput), SettingsReason);
+        branchSecondsLabel = Label(branchOptions,new UIText("回合时限（秒，10–600）",.75f));
+        branchSecondsInput = Input(branchOptions,"10–600 整数秒");
         branchBudget = Label(branchOptions,new UIText("",.75f)); branchBudget.Top.Set(74,0);
         branchTimeButton = Button(branchOptions, "", () => branchTime = branchTime == "day" ? "night" : "day", SettingsReason);
         branchWeatherButton = Button(branchOptions, "", () => branchWeather = branchWeather == "clear" ? "rain" : "clear", SettingsReason);
@@ -228,7 +234,8 @@ public sealed partial class TrainingPanelSystem
             control.Left.Set(column++ * (buttonW + 6),0); control.Top.Set(Y(164),0);
             control.Width.Set(buttonW,0); control.Height.Set(buttonH,0);
         }
-        roundButton.Left.Set(0, 0); roundButton.Top.Set(Y(202), 0); roundButton.Width.Set(Math.Min(320, contentW), 0); roundButton.Height.Set(buttonH, 0);
+        float durationEnd=LayoutDuration(secondsLabel,secondsInput,Y(202),buttonH);
+        roundButton.Left.Set(durationEnd+6,0); roundButton.Top.Set(Y(202),0); roundButton.Width.Set(Math.Min(220,contentW-durationEnd-6),0); roundButton.Height.Set(buttonH,0);
         timeButton.Left.Set(0,0); timeButton.Top.Set(Y(240),0); timeButton.Width.Set((contentW-6)/2,0); timeButton.Height.Set(buttonH,0);
         weatherButton.Left.Set((contentW+6)/2,0); weatherButton.Top.Set(Y(240),0); weatherButton.Width.Set((contentW-6)/2,0); weatherButton.Height.Set(buttonH,0);
         LayoutHealthRow(hpLabel, hpInput, hpPresetButton, Y(276), buttonH);
@@ -320,13 +327,14 @@ public sealed partial class TrainingPanelSystem
     }
     private void LayoutRename() {
         // 所有子控件必须在父容器命中区域内；不能在逐帧更新里只改样式不重算布局。
-        branchOptions.Height.Set(dialogCommand == "evaluate" ? 216 : 181,0);
+        branchOptions.Height.Set(dialogCommand == "evaluate" ? 252 : 216,0);
         if(evaluationWeapon != null) {
-            evaluationWeapon.Top.Set(178,0); evaluationWeapon.Width.Set(Math.Min(300,contentW),0);
+            evaluationWeapon.Top.Set(214,0); evaluationWeapon.Width.Set(Math.Min(300,contentW),0);
             evaluationWeapon.DisabledReason=SettingsReason;
             if(dialogCommand == "evaluate") { if(evaluationWeapon.Parent == null) branchOptions.Append(evaluationWeapon); }
             else evaluationWeapon.Remove();
         }
+        LayoutDuration(branchSecondsLabel,branchSecondsInput,178,30);
         branchTimeButton.Top.Set(104,0); branchTimeButton.Width.Set((contentW-6)/2,0);
         branchWeatherButton.Top.Set(104,0); branchWeatherButton.Left.Set((contentW+6)/2,0); branchWeatherButton.Width.Set((contentW-6)/2,0);
         LayoutHealthRow(branchHpLabel, branchHpInput, branchHpPresetButton, 142, 30);
@@ -337,8 +345,14 @@ public sealed partial class TrainingPanelSystem
         renameInput.Left.Set(0, 0); renameInput.Top.Set(40, 0);
         renameInput.Width.Set(Math.Clamp(contentW * .8f, 200, 760), 0);
         float nameButtonW = Math.Min(200, Math.Max(70, (contentW - 6) / 2));
-        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand is "branch" or "evaluate" ? 310 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
-        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand is "branch" or "evaluate" ? 310 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
+        confirmNameButton.Left.Set(0, 0); confirmNameButton.Top.Set(dialogCommand == "evaluate" ? 346 : dialogCommand == "branch" ? 310 : 86, 0); confirmNameButton.Width.Set(nameButtonW, 0);
+        cancelNameButton.Left.Set(nameButtonW + 6, 0); cancelNameButton.Top.Set(dialogCommand == "evaluate" ? 346 : dialogCommand == "branch" ? 310 : 86, 0); cancelNameButton.Width.Set(nameButtonW, 0);
+    }
+    private float LayoutDuration(UIText label, TrainingTextInput input, float y,float height) {
+        float labelWidth=Measure("回合时限（秒，10–600）")*.75f;
+        label.Top.Set(y+4,0); input.Top.Set(y,0);input.Left.Set(labelWidth+8,0);
+        input.Width.Set(80,0);input.Height.Set(height,0);
+        return labelWidth+88;
     }
     private void LayoutHealthRow(UIText label, TrainingTextInput input, TrainingButton presets, float y, float height) {
         // 常驻标签独立于占位文字，输入数值后仍能看见字段含义与单位。
@@ -360,7 +374,7 @@ public sealed partial class TrainingPanelSystem
         title.SetText(Fit("Terraria RL · 训练实验管理", Math.Max(120, layoutInnerW - 104), .9f));
         newTitle.SetText(Fit("新建训练 · 名称", contentW, .85f));
         bossLabel.SetText(Fit("Boss：史莱姆王   |   克苏鲁之眼 / 世界吞噬者：未适配", contentW, .8f));
-        settingsText.SetText(Fit($"装备：{Weapon(loadoutId)}   本次新增步数（1–10000000）   回合时间：{seconds} 秒（游戏时间）", contentW, .82f));
+        settingsText.SetText(Fit($"装备：{Weapon(loadoutId)}   本次新增步数（1–10000000）   回合时间：{secondsInput.Value} 秒（游戏时间）", contentW, .82f));
         newHint.SetText(Fit("史莱姆王血量越低，体型越小、移动越快；开始训练会替换装备", contentW, .75f));
         if (branchOptions.Parent != null && checkpoints.Length > 0) {
             branchRewardButton.SetText(Fit("奖励 " + branchReward.Replace("boss-", "").ToUpperInvariant() + "（切换）",
@@ -515,6 +529,7 @@ public sealed partial class TrainingPanelSystem
             if(checkpoints.Length==0) { Notice("没有可用的检查点");return; }
             checkpointIndex=0;branchSteps.SetValue(stepInput.Value);renameTab.Append(branchOptions);
             var sourceConfig = TrainingPanelLogic.Child(row,"config");
+            branchSecondsInput.SetValue(TrainingPanelLogic.Text(sourceConfig,"seconds"));
             branchTime = TrainingPanelLogic.Text(sourceConfig,"time_of_day") == "night" ? "night" : "day";
             branchHpInput.SetValue(sourceConfig.TryGetProperty("boss_initial_hp_percent", out var hp) ? hp.GetInt32().ToString() : "100");
             branchWeather = TrainingPanelLogic.Text(sourceConfig,"weather") == "rain" ? "rain" : "clear";

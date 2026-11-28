@@ -2,7 +2,7 @@
 import hashlib
 from pathlib import Path
 
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 UPDATE_EXIT_CODE = 75  # Task Scheduler RestartOnFailure, delayed and bounded.
 BUSY = {'connecting', 'awaiting_authorization', 'running', 'waiting_game', 'saving'}
 

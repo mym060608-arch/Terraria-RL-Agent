@@ -13,12 +13,13 @@ public static class TrainingPanelLogic
         ? data.EnumerateArray().Where(p => Number(p,"steps").HasValue).ToArray() : Array.Empty<JsonElement>();
     public static string StatusActionKind(bool evaluation, string state, bool saving) =>
         saving ? "wait" : Busy(state) ? "stop" : evaluation ? "evaluation_config" : "resume";
-    public const int ServiceVersion = 7;
+    public const int ServiceVersion = 8;
     public static string ServiceBlock(int version, string updateState) => version < ServiceVersion
         ? "训练服务版本过旧：请更新本地仓库并运行 training/install-service.cmd"
         : version > ServiceVersion ? "Mod 版本过旧：请更新并重新构建加载 Mod"
         : updateState is not ("" or "current") ? "服务等待更新或需检查，请查看训练状态页" : null;
     public const int MaxAdditionalSteps = 10_000_000;
+    public static bool TrySeconds(string text, out int value) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is >= 10 and <= 600;
     public static bool TrySteps(string text, out int steps) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out steps) && steps is >= 1 and <= MaxAdditionalSteps;
 
@@ -126,7 +127,7 @@ public static class TrainingPanelLogic
     }
 }
 
-public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip", string RewardVersion = null, string TimeOfDay = null, string Weather = null, int? BossInitialHpPercent = null);
+public sealed record PanelIntent(string Command, string ArchiveId, string Name = "", bool Current = false, int Steps = 0, string Checkpoint = "last.zip", string RewardVersion = null, string TimeOfDay = null, string Weather = null, int? BossInitialHpPercent = null, int? Seconds = null);
 public sealed class PanelIntentQueue
 {
     public PanelIntent Pending { get; private set; }

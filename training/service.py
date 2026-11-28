@@ -13,7 +13,7 @@ from datetime import datetime
 
 from training.service_lifecycle import LocalUpdate, PROTOCOL_VERSION, UPDATE_EXIT_CODE, BUSY
 
-from training.archives import Archives, config, now, environment
+from training.archives import Archives, config, now, environment, round_seconds
 from rl_agent.boss_reward import reward_parameters
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +134,7 @@ class TrainingService:
                     initial, error, _ = self.archives.inspect(path, cfg, model_path=checkpoint)
                     if error: raise ValueError(error)
                     from training.archives import health_percent, PRESETS
+                    cfg['seconds'] = round_seconds(cfg['seconds'] if data.get('seconds') is None else data['seconds'])
                     cfg.update(environment(data.get('time_of_day') or cfg['time_of_day'], data.get('weather') or cfg['weather']))
                     cfg['boss_initial_hp_percent'] = health_percent(cfg['boss_initial_hp_percent'] if data.get('boss_initial_hp_percent') is None else data['boss_initial_hp_percent'])
                     preset = data.get('loadout_id') or cfg['loadout_id']
@@ -189,13 +190,12 @@ class TrainingService:
                 if busy:
                     raise ValueError("training_already_active")
                 steps = data.get("steps", 10000)
-                seconds = data.get("seconds", 30)
-                if type(steps) is not int or not 1 <= steps <= 10000000 or seconds not in (10, 20, 30, 60):
+                if type(steps) is not int or not 1 <= steps <= 10000000:
                     raise ValueError("invalid_training_settings")
                 checkpoint = None
                 initial = 0
                 if command == "new":
-                    cfg = config(seconds, data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"),
+                    cfg = config(round_seconds(30 if data.get("seconds") is None else data["seconds"]), data.get("loadout_id", "musket"), data.get("boss_id", "king_slime"),
                                  data.get("reward_version") or "boss-v3",
                                  data.get("time_of_day", "day"), data.get("weather", "clear"),
                                  data.get("boss_initial_hp_percent", 100))
@@ -230,6 +230,7 @@ class TrainingService:
                         cfg = dict(cfg, reward_version=requested_reward,
                                    reward_params=reward_parameters(requested_reward))
                     if command == "branch":
+                        cfg = dict(cfg, seconds=round_seconds(cfg["seconds"] if data.get("seconds") is None else data["seconds"]))
                         cfg = dict(cfg, **environment(data.get("time_of_day") or cfg["time_of_day"],
                                                       data.get("weather") or cfg["weather"]))
                     if command == "resume" and any(data.get(k) is not None and data[k] != cfg[k]

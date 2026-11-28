@@ -50,7 +50,6 @@ public sealed partial class TrainingPanelSystem : ModSystem
     private string serviceInfo = "服务尚未连接", serviceBlock;
 
     private string status = "unknown", message = "等待连接本地 Python 服务";
-    private int seconds = 30;
     private int activeHpPercent = 100;
     private string HealthStatus() {
         var arena = ModContent.GetInstance<BossArenaSystem>();
@@ -127,10 +126,16 @@ public sealed partial class TrainingPanelSystem : ModSystem
             { Notice("Boss 初始血量须为 1–100 的整数百分比"); return; }
             hp = value;
         }
+        int? requestedSeconds = null;
+        if(command != "resume") {
+            if(!TrainingPanelLogic.TrySeconds((command == "new" ? secondsInput : branchSecondsInput).Value,out int duration))
+            { Notice("回合时限须为 10–600 的整数秒"); return; }
+            requestedSeconds=duration;
+        }
         string rewardVersion = command is "branch" or "evaluate" ? branchReward : command == "new" ? newReward : null;
         if(rewardVersion == "boss-v2" && !rewardV2Available) { Notice("奖励 V2 需要重启新版训练服务，连接后再试"); return; }
         if(!environmentAvailable) { Notice("请重启新版 Python 训练服务以支持时间和天气配置"); return; }
-        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command is "branch" or "evaluate" ? branchTime : timeOfDay, command == "resume" ? null : command is "branch" or "evaluate" ? branchWeather : weather, hp))) { Notice("已有操作排队"); return; }
+        if(!intents.Enqueue(new PanelIntent(command,id,name ?? nameInput.Value,current,steps,checkpoint,rewardVersion, command == "resume" ? null : command is "branch" or "evaluate" ? branchTime : timeOfDay, command == "resume" ? null : command is "branch" or "evaluate" ? branchWeather : weather, hp, requestedSeconds))) { Notice("已有操作排队"); return; }
         TrainingTextInput.Active?.Blur(); Notice("请求已排队：" + (command=="resume" ? "继续训练" : command=="branch" ? "创建分支" : command=="evaluate" ? "模型评估" : "新建训练"));
     }
     private bool QueueEdit(string command,string id,string name="") {
@@ -141,7 +146,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
         return true;
     }
     private void ExecuteIntent(PanelIntent intent) {
-        if(intent.Command is "new" or "resume" or "branch" or "evaluate") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather,intent.BossInitialHpPercent);
+        if(intent.Command is "new" or "resume" or "branch" or "evaluate") Start(intent.Command,intent.ArchiveId,intent.Current,intent.Name,intent.Steps,intent.Checkpoint,intent.RewardVersion,intent.TimeOfDay,intent.Weather,intent.BossInitialHpPercent,intent.Seconds);
         else if(BusyReason()==null) Send(intent.Command,archiveId:intent.ArchiveId,archiveName:intent.Name);
         else {
             Notice(BusyReason());
@@ -149,7 +154,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             if(intent.Command=="favorite") RevertFavorite(intent.ArchiveId);
         }
     }
-    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion, string selectedTime, string selectedWeather, int? hpPercent)
+    private void Start(string command, string archiveId, bool current, string archiveName, int steps, string checkpoint, string rewardVersion, string selectedTime, string selectedWeather, int? hpPercent, int? requestedSeconds)
     {
         string blocked=StartReason(command,archiveId,current);
         if(blocked!=null) { Notice(blocked); return; }
@@ -164,7 +169,7 @@ public sealed partial class TrainingPanelSystem : ModSystem
             ModContent.GetInstance<BridgeSystem>().StartServer();
             oldPause = Main.autoPause; oldSleep = Main.instance.InactiveSleepTime;
             owned = true; authorized = false;
-            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion,selectedTime:selectedTime,selectedWeather:selectedWeather,hpPercent:hpPercent);
+            Send(command,archiveId:archiveId,archiveName:archiveName,steps:steps,checkpoint:checkpoint,rewardVersion:rewardVersion,selectedTime:selectedTime,selectedWeather:selectedWeather,hpPercent:hpPercent,requestedSeconds:requestedSeconds);
             ShowTab(statusTab);
         } catch (Exception ex) { message = ex.Message; Restore(); }
     }
@@ -184,10 +189,10 @@ public sealed partial class TrainingPanelSystem : ModSystem
         if (owned) { Main.autoPause = oldPause; Main.instance.InactiveSleepTime = oldSleep; }
         owned = authorized = false;
     }
-    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null, int? hpPercent = null)
+    private void Send(string command, string reason = null, string archiveId = null, string archiveName = null, int steps = 0, string checkpoint = "last.zip", string rewardVersion = null, string selectedTime = null, string selectedWeather = null, int? hpPercent = null, int? requestedSeconds = null)
     {
         pendingCommand = command;
-        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds, checkpoint, reason, evaluation_episodes = steps, deterministic = evaluationDeterministic, boss_initial_hp_percent = hpPercent, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = command == "evaluate" ? evaluationLoadout : loadoutId, boss_id = "king_slime" });
+        pending = TrainingServiceClient.Request(new { command, client_version = TrainingPanelLogic.ServiceVersion, steps, seconds = requestedSeconds, checkpoint, reason, evaluation_episodes = steps, deterministic = evaluationDeterministic, boss_initial_hp_percent = hpPercent, time_of_day = selectedTime, weather = selectedWeather, reward_version = rewardVersion, archive_id = archiveId, name = archiveName ?? "", loadout_id = command == "evaluate" ? evaluationLoadout : loadoutId, boss_id = "king_slime" });
     }
     private void UpdatePanelKeybind()
     {

@@ -175,8 +175,8 @@ var environmentIntent = environmentQueue.Take();
 Check(environmentIntent.TimeOfDay == "night" && environmentIntent.Weather == "rain", "queued branch captures independent environment choices");
 Check(new PanelIntent("resume", "old").TimeOfDay == null && new PanelIntent("resume", "old").Weather == null, "resume leaves environment to archive");
 Check(TrainingPanelLogic.ServiceBlock(4,"current").Contains("仓库"), "old service explains repository upgrade");
-Check(TrainingPanelLogic.ServiceBlock(8,"current").Contains("Mod"), "new service explains mod upgrade");
-Check(TrainingPanelLogic.ServiceBlock(7,"current") == null, "matching service allows training");
+Check(TrainingPanelLogic.ServiceBlock(TrainingPanelLogic.ServiceVersion+1,"current").Contains("Mod"), "new service explains mod upgrade");
+Check(TrainingPanelLogic.ServiceBlock(TrainingPanelLogic.ServiceVersion,"current") == null, "matching service allows training");
 Check(TrainingPanelLogic.ServiceBlock(5,"save_failed") != null, "update failure blocks new training");
 var gate = new ServiceRecoveryGate(); var now = DateTime.UtcNow;
 Check(!gate.TryBegin(now,false,true,false), "hidden panel does not recover service");
@@ -233,5 +233,12 @@ Check(ChartAxis.Create(new[]{1d,3},180,unit:"seconds").Labels.All(s=>s.EndsWith(
 Check(ChartAxis.Markers(3,320) && !ChartAxis.Markers(400,320),"marker density adapts to plot width");
 var tightRewards=ChartAxis.Create(new[]{-.3,0,-3.6,9.96},104);
 Check(tightRewards.Lower<=-3.6 && tightRewards.Upper>=9.96 && tightRewards.Upper-tightRewards.Lower<20,"short reward plot avoids inflated -20..20 bounds");
+foreach(var duration in new[]{10,20,45,75,600})
+    Check(TrainingPanelLogic.TrySeconds(duration.ToString(),out var actual) && actual==duration,"duration accepts integer seconds: "+duration);
+foreach(var duration in new[]{"9","601","45.5","","-10","true"})
+    Check(!TrainingPanelLogic.TrySeconds(duration,out _),"duration rejects invalid input: "+duration);
+var durationQueue=new PanelIntentQueue();durationQueue.Enqueue(new PanelIntent("branch","source",Seconds:45));
+Check(durationQueue.Take().Seconds==45,"queued branch preserves requested duration");
+Check(new PanelIntent("resume","source").Seconds==null,"resume sends no duration override");
 Console.WriteLine($"TOTAL {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;
